@@ -14,6 +14,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -25,6 +26,7 @@ public final class Project {
         public int start, from, to, origFrom, origTo;
         public float volume = 1f, pan = 0f;
         public boolean mute, solo;
+        public int track;
 
         public int length() { return to - from; }
         public int end() { return start + length(); }
@@ -33,12 +35,22 @@ public final class Project {
             Clip c = new Clip();
             c.file = file; c.name = name; c.origFile = origFile;
             c.start = start; c.from = from; c.to = to; c.origFrom = origFrom; c.origTo = origTo;
-            c.volume = volume; c.pan = pan; c.mute = mute; c.solo = solo;
+            c.volume = volume; c.pan = pan; c.mute = mute; c.solo = solo; c.track = track;
             return c;
         }
     }
 
+    public static final class Track {
+        public String name;
+        public float volume = 1f, pan = 0f;
+        public boolean mute, solo;
+    }
+
     public final List<Clip> clips = new ArrayList<>();
+    public final List<Track> tracks = new ArrayList<>();
+    /** Piste handraisana ny feo manaraka; -1 = piste vaovao. */
+    public int targetTrack = -1;
+    private final ArrayDeque<String> undoStack = new ArrayDeque<>(), redoStack = new ArrayDeque<>();
     public String videoFile;
     public int videoStart;
     public int latencyMs = 150;
@@ -92,8 +104,27 @@ public final class Project {
         c.name = name;
         c.start = Math.max(0, start);
         c.to = (int) (pcm.length() / 4);
+        if (targetTrack >= 0 && targetTrack < tracks.size()) c.track = targetTrack;
+        else c.track = addTrack(name);
+        targetTrack = -1;
         clips.add(c);
         return c;
+    }
+
+    public int addTrack(String name) {
+        Track t = new Track();
+        t.name = name;
+        tracks.add(t);
+        return tracks.size() - 1;
+    }
+
+    public void removeTrack(int index) {
+        for (int i = clips.size() - 1; i >= 0; i--) {
+            Clip c = clips.get(i);
+            if (c.track == index) clips.remove(i);
+            else if (c.track > index) c.track--;
+        }
+        tracks.remove(index);
     }
 
     public float[] mono(Clip c) {
@@ -144,7 +175,12 @@ public final class Project {
 
     public List<Clip> snapshot() {
         List<Clip> l = new ArrayList<>();
-        for (Clip c : clips) l.add(c.copy());
+        for (Clip c : clips) {
+            Clip n = c.copy();
+            Track t = tracks.get(c.track);
+            n.volume = t.volume; n.pan = t.pan; n.mute = t.mute; n.solo = t.solo;
+            l.add(n);
+        }
         return l;
     }
 
@@ -172,33 +208,48 @@ public final class Project {
         }
     }
 
-    public void save() {
+    private String state() {
         try {
+            JSONArray t = new JSONArray();
+            for (Track k : tracks) {
+                JSONObject o = new JSONObject();
+                o.put("name", k.name); o.put("vol", k.volume); o.put("pan", k.pan);
+                o.put("mute", k.mute); o.put("solo", k.solo);
+                t.put(o);
+            }
             JSONArray a = new JSONArray();
             for (Clip c : clips) {
                 JSONObject o = new JSONObject();
                 o.put("file", c.file); o.put("name", c.name); o.put("orig", c.origFile == null ? "" : c.origFile);
                 o.put("start", c.start); o.put("from", c.from); o.put("to", c.to);
-                o.put("ofrom", c.origFrom); o.put("oto", c.origTo);
-                o.put("vol", c.volume); o.put("pan", c.pan); o.put("mute", c.mute); o.put("solo", c.solo);
+                o.put("ofrom", c.origFrom); o.put("oto", c.origTo); o.put("track", c.track);
                 a.put(o);
             }
             JSONObject root = new JSONObject();
+            root.put("tracks", t);
             root.put("clips", a);
             root.put("video", videoFile == null ? "" : videoFile);
             root.put("vstart", videoStart);
             root.put("latency", latencyMs);
-            Files.write(new File(dir, "project.json").toPath(), root.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) {
+            return root.toString();
+        } catch (Exception e) {
+            return null;
         }
     }
 
-    private void load() {
+    private void restoreState(String json, boolean settings) {
         try {
-            File f = new File(dir, "project.json");
-            if (!f.exists()) return;
-            JSONObject root = new JSONObject(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+            JSONObject root = new JSONObject(json);
+            JSONArray t = root.optJSONArray("tracks");
             JSONArray a = root.getJSONArray("clips");
+            tracks.clear();
+            clips.clear();
+            if (t != null) for (int i = 0; i < t.length(); i++) {
+                JSONObject o = t.getJSONObject(i);
+                Track k = tracks.get(addTrack(o.getString("name")));
+                k.volume = (float) o.getDouble("vol"); k.pan = (float) o.getDouble("pan");
+                k.mute = o.getBoolean("mute"); k.solo = o.getBoolean("solo");
+            }
             for (int i = 0; i < a.length(); i++) {
                 JSONObject o = a.getJSONObject(i);
                 Clip c = new Clip();
@@ -206,19 +257,67 @@ public final class Project {
                 c.origFile = o.getString("orig").isEmpty() ? null : o.getString("orig");
                 c.start = o.getInt("start"); c.from = o.getInt("from"); c.to = o.getInt("to");
                 c.origFrom = o.getInt("ofrom"); c.origTo = o.getInt("oto");
-                c.volume = (float) o.getDouble("vol"); c.pan = (float) o.getDouble("pan");
-                c.mute = o.getBoolean("mute"); c.solo = o.getBoolean("solo");
+                if (t != null) c.track = o.getInt("track");
+                else {
+                    // Projet version 1: piste iray isaky ny clip
+                    c.track = addTrack(c.name);
+                    Track k = tracks.get(c.track);
+                    k.volume = (float) o.getDouble("vol"); k.pan = (float) o.getDouble("pan");
+                    k.mute = o.getBoolean("mute"); k.solo = o.getBoolean("solo");
+                }
                 clips.add(c);
             }
             videoFile = root.getString("video").isEmpty() ? null : root.getString("video");
             videoStart = root.getInt("vstart");
-            latencyMs = root.getInt("latency");
+            if (settings) latencyMs = root.getInt("latency");
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Antsoina ALOHAN'ny fanovana. */
+    public void push() {
+        undoStack.push(state());
+        while (undoStack.size() > 60) undoStack.removeLast();
+        redoStack.clear();
+    }
+
+    public boolean undo() {
+        if (undoStack.isEmpty()) return false;
+        redoStack.push(state());
+        restoreState(undoStack.pop(), false);
+        save();
+        return true;
+    }
+
+    public boolean redo() {
+        if (redoStack.isEmpty()) return false;
+        undoStack.push(state());
+        restoreState(redoStack.pop(), false);
+        save();
+        return true;
+    }
+
+    public void save() {
+        try {
+            Files.write(new File(dir, "project.json").toPath(), state().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void load() {
+        try {
+            File f = new File(dir, "project.json");
+            if (f.exists()) restoreState(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8), true);
         } catch (Exception ignored) {
         }
     }
 
     public void clear() {
         clips.clear();
+        tracks.clear();
+        undoStack.clear();
+        redoStack.clear();
+        targetTrack = -1;
         cache.clear();
         videoFile = null;
         File[] files = dir.listFiles();

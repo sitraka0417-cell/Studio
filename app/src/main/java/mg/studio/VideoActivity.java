@@ -141,6 +141,7 @@ public class VideoActivity extends Activity implements TextureView.SurfaceTextur
     private void startRecording() {
         if (camera == null) return;
         try {
+            project.push();
             videoFile = project.newFile(".mp4");
             recorder = new MediaRecorder();
             recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
@@ -178,7 +179,6 @@ public class VideoActivity extends Activity implements TextureView.SurfaceTextur
         engine.stop();
         try {
             recorder.stop();
-            if (project.videoFile != null) new File(project.dir, project.videoFile).delete();
             project.videoFile = videoFile.getName();
             project.save();
             Toast.makeText(this, "Voaray. Ahitsio ny mix dia Export > Video MP4", Toast.LENGTH_LONG).show();

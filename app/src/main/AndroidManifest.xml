@@ -4,8 +4,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <application
-        android:label="Studio"
-        android:icon="@drawable/ic"
+        android:label="Gasy Studio"
+        android:icon="@drawable/logo"
         android:largeHeap="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">

@@ -248,7 +248,7 @@ public final class Media {
         ContentValues v = new ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
         v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-        v.put(MediaStore.MediaColumns.RELATIVE_PATH, video ? "Movies/Studio" : "Music/Studio");
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, video ? "Movies/Gasy Studio" : "Music/Gasy Studio");
         Uri base = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
         Uri uri = cr.insert(base, v);
         if (uri == null) throw new IOException("Tsy afaka mitahiry");
