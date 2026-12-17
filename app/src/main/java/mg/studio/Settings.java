@@ -5,8 +5,8 @@ import android.content.SharedPreferences;
 
 /** Safidy ao amin'ny téléphone (tsy miankina amin'ny projet). */
 public final class Settings {
-    public static int inputId = -1, outputId = -1, latencyMs = 150, gainPct = 100, countIn = 0;
-    public static boolean monitor = true, metronome = false, snap = true;
+    public static int inputId = -1, outputId = -1, latencyMs = 150, gainPct = 100, countIn = 0, monitorPct = 60;
+    public static boolean monitor = false, metronome = false, snap = true;
 
     public static void load(Context c) {
         SharedPreferences p = c.getSharedPreferences("gasy", 0);
@@ -15,7 +15,8 @@ public final class Settings {
         latencyMs = p.getInt("lat", 150);
         gainPct = p.getInt("gain", 100);
         countIn = p.getInt("count", 0);
-        monitor = p.getBoolean("mon", true);
+        monitor = p.getBoolean("mon2", false);
+        monitorPct = p.getInt("monvol", 60);
         metronome = p.getBoolean("metro", false);
         snap = p.getBoolean("snap", true);
     }
@@ -24,7 +25,7 @@ public final class Settings {
         c.getSharedPreferences("gasy", 0).edit()
                 .putInt("in", inputId).putInt("out", outputId).putInt("lat", latencyMs)
                 .putInt("gain", gainPct).putInt("count", countIn)
-                .putBoolean("mon", monitor).putBoolean("metro", metronome).putBoolean("snap", snap)
+                .putBoolean("mon2", monitor).putInt("monvol", monitorPct).putBoolean("metro", metronome).putBoolean("snap", snap)
                 .apply();
     }
 }

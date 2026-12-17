@@ -344,6 +344,50 @@ public final class Project {
 
     public Mixer mixer(int only) { return new Mixer(this, only); }
 
+    /** Mix an'ny piste rehetra afa-tsy ny piste iray (ho an'ny prévisualisation). */
+    public Mixer mixerWithout(int skip) { return new Mixer(this, -1, skip); }
+
+    /** Feo mitanjaka (tsy misy effet) an'ny piste, stéréo mifandimby, ambaratonga ±32768. */
+    public float[] dry(int ti, int from, int n) {
+        float[] acc = new float[n * 2];
+        for (Clip c : clips) {
+            if (c.track != ti) continue;
+            int a = Math.max(from, c.start), b = Math.min(from + n, c.end());
+            if (a >= b) continue;
+            short[] d = data(c.file);
+            int cl = c.length();
+            for (int i = a; i < b; i++) {
+                int s = (c.from + i - c.start) * 2, o = (i - from) * 2;
+                if (s < 0 || s + 1 >= d.length) continue;
+                float g = c.gain;
+                int rel = i - c.start, rem = cl - rel;
+                if (c.fadeIn > 0 && rel < c.fadeIn) g *= rel / (float) c.fadeIn;
+                if (c.fadeOut > 0 && rem < c.fadeOut) g *= rem / (float) c.fadeOut;
+                acc[o] += d[s] * g;
+                acc[o + 1] += d[s + 1] * g;
+            }
+        }
+        return acc;
+    }
+
+    /** Noise réduction sy auto-tune amin'ny feo mono (±1). */
+    public static float[] applyOffline(float[] m, List<Fx> fx) {
+        for (Fx f : fx) {
+            if (!f.on || !f.offline()) continue;
+            if (f.type == Fx.DENOISE) m = Dsp.denoise(m, 0.5f + f.p[0] / 40f);
+            else if (f.type == Fx.AUTOTUNE) {
+                int key = Math.round(f.p[0]), scale = Math.round(f.p[1]);
+                if (key < 0) {
+                    int[] k = Dsp.detectKey(m);
+                    key = k[0];
+                    scale = k[1];
+                }
+                m = Dsp.autotune(m, key, scale, f.p[2] / 100f);
+            }
+        }
+        return m;
+    }
+
     // ---------- Effet voaisa eo ambadika (noise réduction, auto-tune) ----------
 
     public static String offlineKey(Track t) {
@@ -390,18 +434,7 @@ public final class Project {
         short[] d = data(j.file);
         float[] m = new float[d.length / 2];
         for (int i = 0; i < m.length; i++) m[i] = (d[2 * i] + d[2 * i + 1]) / 65536f;
-        for (Fx f : j.fx) {
-            if (f.type == Fx.DENOISE) m = Dsp.denoise(m, 0.5f + f.p[0] / 40f);
-            else if (f.type == Fx.AUTOTUNE) {
-                int key = Math.round(f.p[0]), scale = Math.round(f.p[1]);
-                if (key < 0) {
-                    int[] k = Dsp.detectKey(m);
-                    key = k[0];
-                    scale = k[1];
-                }
-                m = Dsp.autotune(m, key, scale, f.p[2] / 100f);
-            }
-        }
+        m = applyOffline(m, j.fx);
         File out = writePcm(m, m);
         synchronized (this) {
             rendered.put(j.file + "#" + j.key, out.getName());

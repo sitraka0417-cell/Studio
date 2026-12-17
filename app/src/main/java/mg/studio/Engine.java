@@ -49,7 +49,7 @@ public final class Engine {
 
     private static short sat(int v) { return (short) Math.max(-32768, Math.min(32767, v)); }
 
-    private AudioTrack newTrack(boolean lowLatency, int block) {
+    static AudioTrack newTrack(AudioManager am, boolean lowLatency, int block) {
         int min = AudioTrack.getMinBufferSize(Dsp.SR, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
         AudioTrack t = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder()
@@ -118,7 +118,7 @@ public final class Engine {
         }
         final TrackFx monFx = mf;
         final int block = (record || mon) ? 512 : 1024;
-        final AudioTrack track = newTrack(record || mon, block);
+        final AudioTrack track = newTrack(am, record || mon, block);
         AudioRecord rec = null;
         if (record) {
             try {
@@ -231,13 +231,14 @@ public final class Engine {
 
     /** Mampiditra ny feon'ny micro (miaraka amin'ny effet an'ny piste) ao amin'ny mix. */
     private void addMonitor(short[] buf, int n, TrackFx fx, float[] tmp) {
+        float mv = Settings.monitorPct / 100f;
         long w = ringW, r = ringR;
         long avail = w - r;
-        if (avail > 2048) { r = w - 1024; avail = 1024; }
+        if (avail > 1024) { r = w - 512; avail = 512; }
         int m = (int) Math.min(avail, n);
         if (m <= 0) { ringR = r; return; }
         for (int i = 0; i < m; i++) {
-            float v = ring[(int) ((r + i) & MASK)];
+            float v = ring[(int) ((r + i) & MASK)] * mv;
             tmp[2 * i] = v;
             tmp[2 * i + 1] = v;
         }
@@ -276,7 +277,7 @@ public final class Engine {
         stop();
         final int sr = Dsp.SR, frames = sr * 3;
         AudioRecord rec = newRecord();
-        final AudioTrack track = newTrack(true, 512);
+        final AudioTrack track = newTrack(am, true, 512);
         final short[] captured = new short[frames];
         final AudioRecord r = rec;
         r.startRecording();

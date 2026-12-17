@@ -13,16 +13,19 @@ public final class Mixer {
     private final TrackFx[] fx;
     private final float master;
     private final boolean solo;
-    private final int only;
+    private final int only, skip;
     private float[][] bufs;
     private float[] sum;
     private int expect = Integer.MIN_VALUE;
     public volatile float peak;
     public int pending;
 
-    Mixer(Project p, int only) {
+    Mixer(Project p, int only) { this(p, only, -1); }
+
+    Mixer(Project p, int only, int skip) {
         project = p;
         this.only = only;
+        this.skip = skip;
         master = p.master;
         List<Project.Track> tl = new ArrayList<>();
         boolean s = false;
@@ -72,7 +75,7 @@ public final class Mixer {
         Arrays.fill(sum, 0);
         for (int ti = 0; ti < tracks.length; ti++) {
             Project.Track t = tracks[ti];
-            boolean audible = only >= 0 ? ti == only : !(t.mute || (solo && !t.solo));
+            boolean audible = ti != skip && (only >= 0 ? ti == only : !(t.mute || (solo && !t.solo)));
             if (!audible) continue;
             float[] acc = bufs[ti];
             boolean used = false;

@@ -49,6 +49,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
     private static final String[] NOTES = {"Do", "Do#", "Ré", "Ré#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"};
     private Project project;
     private Engine engine;
+    private Preview preview;
     private AudioManager am;
     private Timeline timeline;
     private TextView clock, total, info, projName;
@@ -94,6 +95,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
         project = Project.get(this);
         am = (AudioManager) getSystemService(AUDIO_SERVICE);
         engine = new Engine(this, project);
+        preview = new Preview(this, project);
         getWindow().setStatusBarColor(0xFF050814);
         getWindow().setNavigationBarColor(0xFF050814);
         LinearLayout root = new LinearLayout(this);
@@ -292,6 +294,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
             toolIcon(IconButton.SOLO, "Solo", 0xFF0B7F93, () -> track(t -> t.solo = !t.solo)).setActive(st != null && st.solo);
             tool("✨", "Presets", 0xFFCC7A00, () -> { stop(); if (!needTrack()) presets(timeline.selectedTrack); });
             tool("🎙", "Record eto", 0xFFD71F35, () -> { if (!needTrack()) record(); });
+            tool("🎧", "Écoute", 0xFF1650C8, this::toggleMonitor).setActive(Settings.monitor);
             tool("📁", "Upload eto", 0xFF6A1FD0, () -> { if (!needTrack()) pick(timeline.selectedTrack); });
             tool("＋", "Piste", 0xFF1650C8, this::addTrack);
             tool("✏", "Anarana", 0xFF1E3163, () -> { stop(); if (!needTrack()) rename(timeline.selectedTrack); });
@@ -308,6 +311,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
             tool("✏", "Anarana", 0xFF1E3163, this::renameProject);
         } else {
             tool("🎧", "Audio", 0xFF1650C8, this::audioSettings);
+            tool("👂", "Écoute", 0xFF0B7F93, this::toggleMonitor).setActive(Settings.monitor);
             tool("📏", "Latence", 0xFF128A2E, this::calibrate);
             tool("🎯", "Tuner", 0xFF7A1FC4, this::tuner);
             tool("🥁", "Metronome", 0xFFCC7A00, () -> { Settings.metronome = !Settings.metronome; Settings.save(this); buildTools(); })
@@ -318,6 +322,13 @@ public class MainActivity extends Activity implements Timeline.Listener {
                     .setActive(Settings.snap);
             tool("❓", "Aide", 0xFF444B6E, this::help);
         }
+    }
+
+    private void toggleMonitor() {
+        Settings.monitor = !Settings.monitor;
+        Settings.save(this);
+        toast(Settings.monitor ? "Écoute: mandeha. Re ao amin'ny casque ny feonao (misy retard kely)." : "Écoute: tsy mandeha. Tsy re ao amin'ny casque ny feonao.");
+        buildTools();
     }
 
     private void applyProject() {
@@ -402,6 +413,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
     }
 
     private void stop() {
+        preview.stop();
         Project.Clip c = engine.stop();
         prompter.stop();
         timeline.recordFrom = -1;
@@ -576,6 +588,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
         Project.Track t = project.tracks.get(ti);
         Opts m = new Opts();
         m.add("✨ Presets (hisolo ny effet rehetra)", () -> presets(ti));
+        m.add("🔊 Henoy ny piste miaraka amin'ny effet", () -> previewTrack(ti));
         for (int i = 0; i < t.fx.size(); i++) {
             final int fi = i;
             Fx f = t.fx.get(i);
@@ -661,17 +674,96 @@ public class MainActivity extends Activity implements Timeline.Listener {
                 .show(Fx.ICONS[f.type] + " " + Fx.NAMES[f.type]);
     }
 
+    private List<Fx> chainOf(Project.Track t) {
+        List<Fx> l = new ArrayList<>();
+        for (Fx f : t.fx) l.add(f.copy());
+        return l;
+    }
+
+    /** Mifidy ampahany 5 segondra amin'ny piste dia mihodina miaraka amin'ny effet. */
+    private boolean startPreview(int ti, boolean withOthers, List<Fx> chain) {
+        stop();
+        int from = timeline.playhead;
+        Project.Clip c = null;
+        for (Project.Clip k : project.clips) if (k.track == ti && from >= k.start && from < k.end()) c = k;
+        if (c == null)
+            for (Project.Clip k : project.clips) if (k.track == ti && (c == null || k.start < c.start)) c = k;
+        if (c == null) { toast("Tsy misy feo ao amin'ity piste ity"); return false; }
+        if (from < c.start || c.end() - from < Dsp.SR) from = c.start;
+        int len = Math.min(Dsp.SR * 5, c.end() - from);
+        if (len < Dsp.SR / 4 || !preview.start(ti, from, len, withOthers, chain)) {
+            toast("Foana ny ampahany voafidy: apetaho ny curseur eo amin'ny feo");
+            return false;
+        }
+        return true;
+    }
+
+    private void previewTrack(int ti) {
+        if (!startPreview(ti, true, chainOf(project.tracks.get(ti)))) { rack(ti); return; }
+        new AlertDialog.Builder(this).setTitle("🔊 Prévisualisation")
+                .setMessage("Mihodina ny ampahany 5 segondra amin'ny piste, miaraka amin'ny effet rehetra.")
+                .setPositiveButton("■ Atsaharo", null)
+                .setOnDismissListener(d -> { preview.stop(); rack(ti); }).show();
+    }
+
     private void fxEdit(int ti, int fi) {
         Project.Track t = project.tracks.get(ti);
         if (fi < 0 || fi >= t.fx.size()) { rack(ti); return; }
         Fx f = t.fx.get(fi);
         LinearLayout l = vbox();
         List<SeekBar> bars = new ArrayList<>();
+        final boolean[] playing = {false};
+        final CheckBox with = new CheckBox(this);
+        final CheckBox bypass = new CheckBox(this);
+        final Runnable[] refresh = new Runnable[1];
+        final Runnable debounce = () -> {
+            handler.removeCallbacks(refresh[0]);
+            handler.postDelayed(refresh[0], 200);
+        };
+        // Chaîne ho an'ny prévisualisation: ity effet ity miaraka amin'ny réglage ankehitriny
+        final java.util.function.Supplier<List<Fx>> chain = () -> {
+            List<Fx> c = chainOf(t);
+            float[] p = new float[f.p.length];
+            for (int i = 0; i < p.length; i++) p[i] = val(bars.get(i));
+            Fx e = new Fx(f.type, p);
+            e.on = !bypass.isChecked();
+            c.set(fi, e);
+            return c;
+        };
+        refresh[0] = () -> { if (playing[0]) preview.update(chain.get()); };
         for (int i = 0; i < f.p.length; i++)
-            bars.add(seek(l, Fx.LABELS[f.type][i], Fx.RANGE[f.type][i][0], Fx.RANGE[f.type][i][1], Math.round(f.p[i]), Fx.UNITS[f.type][i]));
+            bars.add(seek(l, Fx.LABELS[f.type][i], Fx.RANGE[f.type][i][0], Fx.RANGE[f.type][i][1], Math.round(f.p[i]), Fx.UNITS[f.type][i], debounce));
+
+        TextView head = label(13);
+        head.setGravity(Gravity.LEFT);
+        head.setText("🔊 Prévisualisation (ampahany 5 segondra, mihatsara mivantana rehefa mamindra slider)");
+        l.addView(head);
+        with.setText("Miaraka amin'ny piste hafa (instru)");
+        with.setTextColor(0xFFDCE4FF);
+        with.setChecked(true);
+        bypass.setText("Tsy misy ity effet ity (fampitahana)");
+        bypass.setTextColor(0xFFDCE4FF);
+        Button toggle = flat("▶ Henoy", null);
+        toggle.setOnClickListener(v -> {
+            if (playing[0]) {
+                preview.stop();
+                playing[0] = false;
+                toggle.setText("▶ Henoy");
+            } else if (startPreview(ti, with.isChecked(), chain.get())) {
+                playing[0] = true;
+                toggle.setText("■ Atsaharo");
+            }
+        });
+        with.setOnCheckedChangeListener((b, c) -> {
+            if (playing[0]) startPreview(ti, c, chain.get());
+        });
+        bypass.setOnCheckedChangeListener((b, c) -> { if (playing[0]) preview.update(chain.get()); });
+        l.addView(toggle);
+        l.addView(with);
+        l.addView(bypass);
         if (f.offline()) {
             TextView n = label(11);
-            n.setText("Averina atao eo ambadika ho azy rehefa miova (vitsy segondra ka hatramin'ny minitra). Tsy mamafa ny feo tany am-boalohany.");
+            n.setText("Ny noise réduction sy auto-tune dia mila segondra vitsy vao re ny fiovana. Averina atao eo ambadika ho azy rehefa OK.");
             l.addView(n);
         }
         ScrollView sv = new ScrollView(this);
@@ -684,7 +776,11 @@ public class MainActivity extends Activity implements Timeline.Listener {
                     fxChanged();
                     rack(ti);
                 })
-                .setNegativeButton("Aoka", (d, w) -> rack(ti)).show();
+                .setNegativeButton("Aoka", (d, w) -> rack(ti))
+                .setOnDismissListener(d -> {
+                    handler.removeCallbacks(refresh[0]);
+                    preview.stop();
+                }).show();
     }
 
     // ---------- Effet an'ny clip (fade, gain, tonalité, tempo) ----------
@@ -754,6 +850,10 @@ public class MainActivity extends Activity implements Timeline.Listener {
     // ---------- Dialogs ----------
 
     private SeekBar seek(LinearLayout parent, String title, int min, int max, int value, String unit) {
+        return seek(parent, title, min, max, value, unit, null);
+    }
+
+    private SeekBar seek(LinearLayout parent, String title, int min, int max, int value, String unit, Runnable change) {
         TextView t = label(13);
         t.setGravity(Gravity.LEFT);
         t.setText(title + ": " + value + unit);
@@ -762,7 +862,10 @@ public class MainActivity extends Activity implements Timeline.Listener {
         s.setProgress(Math.max(0, Math.min(max - min, value - min)));
         s.setTag(min);
         s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar b, int p, boolean u) { t.setText(title + ": " + (p + min) + unit); }
+            public void onProgressChanged(SeekBar b, int p, boolean u) {
+                t.setText(title + ": " + (p + min) + unit);
+                if (u && change != null) change.run();
+            }
             public void onStartTrackingTouch(SeekBar b) { }
             public void onStopTrackingTouch(SeekBar b) { }
         });
@@ -899,7 +1002,9 @@ public class MainActivity extends Activity implements Timeline.Listener {
         stop();
         project.save();
         project = p;
+        preview.stop();
         engine = new Engine(this, p);
+        preview = new Preview(this, p);
         applyProject();
     }
 
@@ -1031,10 +1136,11 @@ public class MainActivity extends Activity implements Timeline.Listener {
         l.addView(flat("Ovay ny sortie", v -> pickDevice(false, reopen)));
 
         CheckBox mon = new CheckBox(this);
-        mon.setText("Mandre ny feonao ao amin'ny casque rehefa mihira (miaraka amin'ny effet)");
+        mon.setText("Mandre ny feonao ao amin'ny casque rehefa mihira (écoute). Mety misy retard: ataovy tsy mandeha raha manelingelina");
         mon.setTextColor(0xFFDCE4FF);
         mon.setChecked(Settings.monitor);
         l.addView(mon);
+        SeekBar monVol = seek(l, "Volume ny écoute (feonao ao amin'ny casque)", 0, 100, Settings.monitorPct, " %");
         CheckBox met = new CheckBox(this);
         met.setText("Metronome");
         met.setTextColor(0xFFDCE4FF);
@@ -1045,7 +1151,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
         SeekBar gain = seek(l, "Gain micro", 20, 400, Settings.gainPct, " %");
         SeekBar lat = seek(l, "Latence (ms)", 0, 500, Settings.latencyMs, " ms");
         l.addView(flat("📏 Mandrefy ho azy ny latence", v -> {
-            apply(mon, met, count, bpm, gain, lat);
+            apply(mon, met, count, bpm, gain, lat, monVol);
             dlg[0].dismiss();
             calibrate();
         }));
@@ -1056,13 +1162,14 @@ public class MainActivity extends Activity implements Timeline.Listener {
         ScrollView sv = new ScrollView(this);
         sv.addView(l);
         dlg[0] = new AlertDialog.Builder(this).setTitle("🎧 Audio").setView(sv)
-                .setPositiveButton("OK", (d, w) -> apply(mon, met, count, bpm, gain, lat))
+                .setPositiveButton("OK", (d, w) -> apply(mon, met, count, bpm, gain, lat, monVol))
                 .setNegativeButton("Aoka", null).create();
         dlg[0].show();
     }
 
-    private void apply(CheckBox mon, CheckBox met, SeekBar count, SeekBar bpm, SeekBar gain, SeekBar lat) {
+    private void apply(CheckBox mon, CheckBox met, SeekBar count, SeekBar bpm, SeekBar gain, SeekBar lat, SeekBar monVol) {
         Settings.monitor = mon.isChecked();
+        Settings.monitorPct = val(monVol);
         Settings.metronome = met.isChecked();
         Settings.countIn = val(count);
         Settings.gainPct = val(gain);
