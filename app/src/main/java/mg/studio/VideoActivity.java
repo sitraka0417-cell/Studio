@@ -38,14 +38,16 @@ public class VideoActivity extends Activity implements TextureView.SurfaceTextur
     private File videoFile;
     private boolean front = true, recording;
     private int orientation, startPos;
+    private Teleprompter prompter;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        project = Project.get(getFilesDir());
-        engine = new Engine(project);
+        Settings.load(this);
+        project = Project.get(this);
+        engine = new Engine(this, project);
         startPos = getIntent().getIntExtra("pos", 0);
 
         FrameLayout root = new FrameLayout(this);
@@ -54,6 +56,12 @@ public class VideoActivity extends Activity implements TextureView.SurfaceTextur
         view.setSurfaceTextureListener(this);
         int w = getResources().getDisplayMetrics().widthPixels;
         root.addView(view, new FrameLayout.LayoutParams(w, w * 16 / 9, Gravity.CENTER));
+        if (!project.lyrics.isEmpty()) {
+            prompter = new Teleprompter(this);
+            prompter.setText(project.lyrics);
+            prompter.setSpeed(project.lyricsSpeed);
+            root.addView(prompter, new FrameLayout.LayoutParams(-1, Math.round(200 * getResources().getDisplayMetrics().density), Gravity.TOP));
+        }
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER);
         recButton = new Button(this);
@@ -164,10 +172,11 @@ public class VideoActivity extends Activity implements TextureView.SurfaceTextur
         try {
             recorder.start();
             long videoStart = System.nanoTime();
-            engine.start(startPos, true);
+            engine.start(startPos, true, false);
             project.videoStart = Math.max(0, startPos + (int) ((videoStart - engine.audioStartNanos) * Dsp.SR / 1000000000L));
             recording = true;
             recButton.setText("■ Ajanony");
+            if (prompter != null) { prompter.reset(); prompter.start(); }
         } catch (Exception e) {
             fail(e);
         }
@@ -176,6 +185,7 @@ public class VideoActivity extends Activity implements TextureView.SurfaceTextur
 
     private void finishRecording() {
         recording = false;
+        if (prompter != null) prompter.stop();
         engine.stop();
         try {
             recorder.stop();

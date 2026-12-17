@@ -6,22 +6,54 @@ import java.util.Arrays;
 public final class Dsp {
     public static final int SR = 44100;
 
-    /** RBJ biquad. type: 0=high-pass, 1=peaking */
-    public static void biquad(float[] x, int type, double freq, double q, double gainDb) {
+    /** RBJ biquad. type: 0=high-pass, 1=peaking, 2=low shelf, 3=high shelf, 4=low-pass */
+    public static double[] coef(int type, double freq, double q, double gainDb) {
         double w = 2 * Math.PI * freq / SR, cs = Math.cos(w), al = Math.sin(w) / (2 * q);
         double a = Math.pow(10, gainDb / 40);
         double b0, b1, b2, a0, a1, a2;
-        if (type == 0) {
-            b0 = (1 + cs) / 2; b1 = -(1 + cs); b2 = b0;
-            a0 = 1 + al; a1 = -2 * cs; a2 = 1 - al;
-        } else {
-            b0 = 1 + al * a; b1 = -2 * cs; b2 = 1 - al * a;
-            a0 = 1 + al / a; a1 = -2 * cs; a2 = 1 - al / a;
+        switch (type) {
+            case 0:
+                b0 = (1 + cs) / 2; b1 = -(1 + cs); b2 = b0;
+                a0 = 1 + al; a1 = -2 * cs; a2 = 1 - al;
+                break;
+            case 1:
+                b0 = 1 + al * a; b1 = -2 * cs; b2 = 1 - al * a;
+                a0 = 1 + al / a; a1 = -2 * cs; a2 = 1 - al / a;
+                break;
+            case 2: {
+                double sq = 2 * Math.sqrt(a) * al;
+                b0 = a * ((a + 1) - (a - 1) * cs + sq);
+                b1 = 2 * a * ((a - 1) - (a + 1) * cs);
+                b2 = a * ((a + 1) - (a - 1) * cs - sq);
+                a0 = (a + 1) + (a - 1) * cs + sq;
+                a1 = -2 * ((a - 1) + (a + 1) * cs);
+                a2 = (a + 1) + (a - 1) * cs - sq;
+                break;
+            }
+            case 3: {
+                double sq = 2 * Math.sqrt(a) * al;
+                b0 = a * ((a + 1) + (a - 1) * cs + sq);
+                b1 = -2 * a * ((a - 1) + (a + 1) * cs);
+                b2 = a * ((a + 1) + (a - 1) * cs - sq);
+                a0 = (a + 1) - (a - 1) * cs + sq;
+                a1 = 2 * ((a - 1) - (a + 1) * cs);
+                a2 = (a + 1) - (a - 1) * cs - sq;
+                break;
+            }
+            default:
+                b0 = (1 - cs) / 2; b1 = 1 - cs; b2 = b0;
+                a0 = 1 + al; a1 = -2 * cs; a2 = 1 - al;
+                break;
         }
+        return new double[]{b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0};
+    }
+
+    public static void biquad(float[] x, int type, double freq, double q, double gainDb) {
+        double[] k = coef(type, freq, q, gainDb);
         double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
         for (int i = 0; i < x.length; i++) {
             double in = x[i];
-            double y = (b0 * in + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+            double y = k[0] * in + k[1] * x1 + k[2] * x2 - k[3] * y1 - k[4] * y2;
             x2 = x1; x1 = in; y2 = y1; y1 = y;
             x[i] = (float) y;
         }
@@ -289,5 +321,117 @@ public final class Dsp {
         }
         for (int i = 0; i < out.length; i++) out[i] += sum[i] * wet;
         return out;
+    }
+
+    /** Time-stretch WSOLA. ratio > 1 = lava kokoa (miadana). Ny canal rehetra mitovy ny fanitsiana. */
+    public static float[][] stretch(float[][] x, double ratio) {
+        int ch = x.length, n = x[0].length;
+        final int win = 2048, hs = win / 2, tol = 512;
+        double ha = hs / ratio;
+        int fin = Math.max(1, (int) (n * ratio));
+        int outLen = fin + win;
+        float[][] out = new float[ch][outLen];
+        float[] w = new float[win];
+        for (int i = 0; i < win; i++) w[i] = (float) (0.5 - 0.5 * Math.cos(2 * Math.PI * i / win));
+        float[] g = new float[n];
+        for (int i = 0; i < n; i++) {
+            float s = 0;
+            for (int c = 0; c < ch; c++) s += x[c][i];
+            g[i] = s / ch;
+        }
+        int dn = n / 4;
+        float[] g4 = new float[dn];
+        for (int i = 0; i < dn; i++) g4[i] = (g[4 * i] + g[4 * i + 1] + g[4 * i + 2] + g[4 * i + 3]) / 4f;
+        final int win4 = win / 4, tolD = tol / 4;
+        int prev = 0;
+        for (int k = 0; ; k++) {
+            int outPos = k * hs;
+            if (outPos >= fin) break;
+            int nominal = (int) Math.round(k * ha);
+            int pos = nominal;
+            if (k > 0) {
+                int target = prev + hs;
+                int tl = target / 4, nl = nominal / 4;
+                if (tl + win4 <= dn) {
+                    double best = -1e30;
+                    int bd = 0;
+                    for (int d = -tolD; d <= tolD; d++) {
+                        int cand = nl + d;
+                        if (cand < 0 || cand + win4 > dn) continue;
+                        double c = 0;
+                        for (int i = 0; i < win4; i++) c += g4[cand + i] * g4[tl + i];
+                        if (c > best) { best = c; bd = d; }
+                    }
+                    pos = (nl + bd) * 4;
+                    if (target + win <= n) {
+                        best = -1e30;
+                        int bp = pos;
+                        for (int e = -4; e <= 4; e++) {
+                            int cand = pos + e;
+                            if (cand < 0 || cand + win > n) continue;
+                            double c = 0;
+                            for (int i = 0; i < win; i += 2) c += g[cand + i] * g[target + i];
+                            if (c > best) { best = c; bp = cand; }
+                        }
+                        pos = bp;
+                    }
+                }
+            }
+            if (pos < 0) pos = 0;
+            if (pos >= n) break;
+            int len = Math.min(win, n - pos);
+            for (int c = 0; c < ch; c++)
+                for (int i = 0; i < len && outPos + i < outLen; i++) out[c][outPos + i] += x[c][pos + i] * w[i];
+            prev = pos;
+        }
+        float[][] res = new float[ch][];
+        for (int c = 0; c < ch; c++) res[c] = Arrays.copyOf(out[c], fin);
+        return res;
+    }
+
+    public static float[] resample(float[] y, double rate) {
+        int m = Math.max(1, (int) (y.length / rate));
+        float[] o = new float[m];
+        for (int i = 0; i < m; i++) {
+            double p = i * rate;
+            int a = (int) p;
+            if (a >= y.length) break;
+            float f = (float) (p - a), v0 = y[a], v1 = a + 1 < y.length ? y[a + 1] : 0;
+            o[i] = v0 + (v1 - v0) * f;
+        }
+        return o;
+    }
+
+    /** Manova ny tonalité (semitons) nefa mitazona ny halavan'ny feo. */
+    public static float[][] transpose(float[][] x, double semitones) {
+        double r = Math.pow(2, semitones / 12);
+        float[][] s = stretch(x, r);
+        float[][] o = new float[x.length][];
+        for (int c = 0; c < x.length; c++) o[c] = resample(s[c], r);
+        return o;
+    }
+
+    /** Mitady ny tonalité sy gamme (1 = majeur, 2 = mineur). */
+    public static int[] detectKey(float[] x) {
+        float[] per = periods(x, 512);
+        double[] hist = new double[12];
+        for (float t : per) {
+            if (t <= 0) continue;
+            double midi = 69 + 12 * Math.log(SR / t / 440.0) / Math.log(2);
+            hist[(int) (((Math.round(midi) % 12) + 12) % 12)]++;
+        }
+        int[] major = {0, 2, 4, 5, 7, 9, 11}, minor = {0, 2, 3, 5, 7, 8, 10};
+        double best = -1e18;
+        int bk = 0, bs = 1;
+        for (int s = 1; s <= 2; s++)
+            for (int k = 0; k < 12; k++) {
+                boolean[] in = new boolean[12];
+                for (int d : s == 1 ? major : minor) in[(k + d) % 12] = true;
+                double score = 0;
+                for (int p = 0; p < 12; p++) score += in[p] ? hist[p] : -hist[p];
+                score += hist[k] * 0.5 + hist[(k + 7) % 12] * 0.25;
+                if (score > best + 1e-9) { best = score; bk = k; bs = s; }
+            }
+        return new int[]{bk, bs};
     }
 }

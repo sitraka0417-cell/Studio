@@ -3,13 +3,14 @@ package mg.studio;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 
-/** Toy ny BandLab: piste, clip azo tarihina sy fohezina, curseur azo akisaka. */
+/** Toy ny BandLab: piste, clip azo tarihina sy fohezina, curseur azo akisaka, grid, loop, marker. */
 public final class Timeline extends View {
     public interface Listener {
         void scrubStart();
@@ -18,6 +19,7 @@ public final class Timeline extends View {
         void changed();
         void addTrack();
         void trackMenu(int track);
+        void picked(boolean clip);
     }
 
     private static final int NONE = 0, PAN = 1, SCRUB = 2, MOVE = 3, LEFT = 4, RIGHT = 5, ZOOM = 6;
@@ -37,6 +39,7 @@ public final class Timeline extends View {
     private Project.Clip hit;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
+    private final Path path = new Path();
     private final float dp;
     private final ScaleGestureDetector pinch;
     private final Runnable longPress = new Runnable() {
@@ -44,6 +47,7 @@ public final class Timeline extends View {
         public void run() {
             if (mode != PAN || moved || hit == null) return;
             select(hit);
+            listener.picked(true);
             mode = MOVE;
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             invalidate();
@@ -75,6 +79,14 @@ public final class Timeline extends View {
     private float x(int frame) { return left() + (frame - scroll) * pxPerSec * dp / Dsp.SR; }
     private int frames(float px) { return (int) (px / (pxPerSec * dp) * Dsp.SR); }
     private float y(int track) { return ruler() + track * row() - scrollY; }
+    private double beat() { return 60.0 / Math.max(30, project.bpm) * Dsp.SR; }
+
+    private int snapGrid(int f) {
+        if (!Settings.snap) return f;
+        double b = beat();
+        if (b * pxPerSec * dp / Dsp.SR < 10 * dp) return f;
+        return (int) Math.round(Math.round(f / b) * b);
+    }
 
     /** Manaraka ny lecture. */
     public void follow(int frame) {
@@ -109,12 +121,34 @@ public final class Timeline extends View {
 
         g.save();
         g.clipRect(left(), 0, w, h);
+        double beat = beat();
+        if (beat * pxPerSec * dp / Dsp.SR >= 12 * dp) {
+            for (long k = (long) Math.floor(scroll / beat); ; k++) {
+                float px = x((int) (k * beat));
+                if (px > w) break;
+                if (px < left()) continue;
+                paint.setColor(k % 4 == 0 ? 0xFF2A3868 : 0xFF121A34);
+                g.drawLine(px, ruler(), px, h, paint);
+            }
+        }
         paint.setTextSize(10 * dp);
         for (int s = scroll / Dsp.SR / step * step; x(s * Dsp.SR) < w; s += step) {
             paint.setColor(0xFF1C2747);
             g.drawLine(x(s * Dsp.SR), 0, x(s * Dsp.SR), h, paint);
             paint.setColor(0xFF8C9AC4);
             g.drawText(time(s), x(s * Dsp.SR) + 3 * dp, 13 * dp, paint);
+        }
+        if (project.loopEnd > project.loopStart) {
+            paint.setColor(project.loopOn ? 0x2200E5A0 : 0x1190A0C0);
+            g.drawRect(x(project.loopStart), ruler(), x(project.loopEnd), h, paint);
+            paint.setColor(project.loopOn ? 0xFF00E5A0 : 0xFF90A0C0);
+            g.drawRect(x(project.loopStart), 0, x(project.loopEnd), 4 * dp, paint);
+        }
+        for (int m = 0; m < project.markers.size(); m++) {
+            float px = x(project.markers.get(m));
+            paint.setColor(0xFFFFC107);
+            g.drawRect(px, 0, px + 2 * dp, ruler(), paint);
+            g.drawText(String.valueOf(m + 1), px + 4 * dp, 25 * dp, paint);
         }
         g.clipRect(left(), ruler(), w, h);
         for (Project.Clip c : project.clips) drawClip(g, c);
@@ -143,11 +177,17 @@ public final class Timeline extends View {
             g.drawText(t.name.substring(0, n), 6 * dp, top + 20 * dp, paint);
             paint.setTextSize(10 * dp);
             paint.setColor(0xFF8C9AC4);
-            g.drawText(Math.round(t.volume * 100) + "%  ⋮", 6 * dp, top + 37 * dp, paint);
+            g.drawText(Math.round(t.volume * 100) + "%  ⋮", 6 * dp, top + 36 * dp, paint);
+            int on = 0;
+            for (Fx f : t.fx) if (f.on) on++;
+            if (on > 0) {
+                paint.setColor(0xFFB38CFF);
+                g.drawText("🎛 " + on, 6 * dp, top + 52 * dp, paint);
+            }
             paint.setColor(0xFFFF4D8D);
-            if (t.mute) g.drawText("MUTE", 6 * dp, top + 55 * dp, paint);
+            if (t.mute) g.drawText("MUTE", 34 * dp, top + 52 * dp, paint);
             paint.setColor(0xFF2DE1C2);
-            if (t.solo) g.drawText("SOLO", 42 * dp, top + 55 * dp, paint);
+            if (t.solo) g.drawText("SOLO", 34 * dp, top + 36 * dp, paint);
         }
         float addTop = y(project.tracks.size());
         paint.setColor(0xFF16224A);
@@ -188,8 +228,29 @@ public final class Timeline extends View {
             int peak = 0;
             for (int k = f; k < end; k += 24)
                 if (k >= 0 && k * 2 < d.length) peak = Math.max(peak, Math.abs(d[k * 2]));
-            float amp = peak / 32768f * row() * 0.34f;
+            float amp = Math.min(row() * 0.4f, peak / 32768f * c.gain * row() * 0.34f);
             g.drawLine(px, mid - amp, px, mid + amp + 1, paint);
+        }
+        if (c.fadeIn > 0 || c.fadeOut > 0) {
+            paint.setColor(0x88000000);
+            if (c.fadeIn > 0) {
+                float fw = Math.min(b - a, x(c.start + c.fadeIn) - a);
+                path.reset();
+                path.moveTo(a, top + 3 * dp);
+                path.lineTo(a + fw, top + 3 * dp);
+                path.lineTo(a, top + row() - 3 * dp);
+                path.close();
+                g.drawPath(path, paint);
+            }
+            if (c.fadeOut > 0) {
+                float fw = Math.min(b - a, b - x(c.end() - c.fadeOut));
+                path.reset();
+                path.moveTo(b, top + 3 * dp);
+                path.lineTo(b - fw, top + 3 * dp);
+                path.lineTo(b, top + row() - 3 * dp);
+                path.close();
+                g.drawPath(path, paint);
+            }
         }
         paint.setColor(0xFFFFFFFF);
         paint.setTextSize(10 * dp);
@@ -280,21 +341,23 @@ public final class Timeline extends View {
                     change();
                     if (mode == MOVE) {
                         int start = Math.max(0, downStart + delta);
-                        // Miraikitra amin'ny curseur sy amin'ny fiandohana
                         int snap = frames(8 * dp);
                         if (Math.abs(start - playhead) < snap) start = playhead;
                         else if (start < snap) start = 0;
+                        else start = snapGrid(start);
                         selected.start = start;
                         int t = downTrack + Math.round((py - downY) / row());
                         selected.track = Math.max(0, Math.min(project.tracks.size() - 1, t));
                         selectedTrack = selected.track;
                     } else if (mode == LEFT) {
-                        int d = Math.max(Math.max(-downFrom, -downStart), Math.min(delta, downTo - downFrom - Dsp.SR / 20));
+                        int d = snapGrid(downStart + delta) - downStart;
+                        d = Math.max(Math.max(-downFrom, -downStart), Math.min(d, downTo - downFrom - Dsp.SR / 20));
                         selected.from = downFrom + d;
                         selected.start = downStart + d;
                     } else {
                         int total = project.data(selected.file).length / 2;
-                        selected.to = Math.max(downFrom + Dsp.SR / 20, Math.min(total, downTo + delta));
+                        int d = snapGrid(downStart + (downTo - downFrom) + delta) - downStart;
+                        selected.to = Math.max(downFrom + Dsp.SR / 20, Math.min(total, downFrom + d));
                     }
                 }
                 invalidate();
@@ -338,9 +401,13 @@ public final class Timeline extends View {
             }
         } else if (hit != null) {
             select(hit);
+            listener.picked(true);
         } else {
             selected = null;
-            if (t < project.tracks.size()) selectedTrack = t;
+            if (t < project.tracks.size()) {
+                selectedTrack = t;
+                listener.picked(false);
+            }
             listener.scrubStart();
             playhead = Math.max(0, scroll + frames(px - left()));
             listener.scrubEnd();

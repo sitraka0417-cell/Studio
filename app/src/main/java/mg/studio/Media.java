@@ -123,9 +123,7 @@ public final class Media {
         return b.array();
     }
 
-    public static void wav(Project p, File out) throws IOException {
-        List<Project.Clip> list = p.snapshot();
-        int total = p.length();
+    public static void wav(Mixer p, int total, File out) throws IOException {
         try (OutputStream os = new BufferedOutputStream(new FileOutputStream(out))) {
             ByteBuffer h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
             h.put("RIFF".getBytes()).putInt(36 + total * 4).put("WAVEfmt ".getBytes());
@@ -135,18 +133,17 @@ public final class Media {
             short[] buf = new short[8192];
             for (int pos = 0; pos < total; pos += 4096) {
                 int n = Math.min(4096, total - pos);
-                p.mix(list, pos, n, buf);
+                p.mix(pos, n, buf);
                 os.write(bytes(buf, n * 2));
             }
         }
     }
 
     /** AAC ao anaty M4A, manomboka amin'ny frame 'from', 'total' frames. */
-    public static void m4a(Project p, int from, int total, File out) throws IOException {
-        List<Project.Clip> list = p.snapshot();
+    public static void m4a(Mixer p, int from, int total, int bitrate, File out) throws IOException {
         MediaFormat fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, Dsp.SR, 2);
         fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-        fmt.setInteger(MediaFormat.KEY_BIT_RATE, 192000);
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384);
         MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
         MediaMuxer mux = null;
@@ -168,7 +165,7 @@ public final class Media {
                             codec.queueInputBuffer(i, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                             inDone = true;
                         } else {
-                            p.mix(list, from + done, n, buf);
+                            p.mix(from + done, n, buf);
                             ByteBuffer in = codec.getInputBuffer(i);
                             in.clear();
                             in.put(bytes(buf, n * 2));
@@ -203,7 +200,7 @@ public final class Media {
         String rot = meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
         meta.release();
         File audio = new File(out.getParentFile(), "tmp_audio.m4a");
-        m4a(p, p.videoStart, (int) (ms * Dsp.SR / 1000), audio);
+        m4a(p.mixer(-1), p.videoStart, (int) (ms * Dsp.SR / 1000), 192000, audio);
         MediaExtractor v = new MediaExtractor(), a = new MediaExtractor();
         MediaMuxer mux = new MediaMuxer(out.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
         try {
@@ -243,7 +240,7 @@ public final class Media {
     }
 
     /** Mametraka ny fichier ao amin'ny Music/Studio na Movies/Studio. */
-    public static void publish(Context ctx, File f, String name, boolean video, String mime) throws IOException {
+    public static Uri publish(Context ctx, File f, String name, boolean video, String mime) throws IOException {
         ContentResolver cr = ctx.getContentResolver();
         ContentValues v = new ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
@@ -257,5 +254,6 @@ public final class Media {
             int n;
             while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
         }
+        return uri;
     }
 }

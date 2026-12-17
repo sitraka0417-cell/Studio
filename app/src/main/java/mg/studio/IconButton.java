@@ -16,7 +16,8 @@ public final class IconButton extends View {
             REDO = 8, FX = 9, VOLUME = 10, PAN = 11, MUTE = 12, SOLO = 13, EXPORT = 14, CLOCK = 15, FOLDER = 16, BRAND = 17;
 
     private final int icon, color;
-    private String label;
+    private String label, emoji;
+    private boolean active;
     private final float dp;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
@@ -30,6 +31,16 @@ public final class IconButton extends View {
         dp = c.getResources().getDisplayMetrics().density;
         setClickable(true);
         setContentDescription(label);
+    }
+
+    public IconButton(Context c, String emoji, String label, int color) {
+        this(c, -1, label, color);
+        this.emoji = emoji;
+    }
+
+    public void setActive(boolean a) {
+        active = a;
+        invalidate();
     }
 
     public void setLabel(String s) {
@@ -75,11 +86,18 @@ public final class IconButton extends View {
             g.drawText(label, w * 0.62f, h / 2 + 5 * dp, paint);
             return;
         }
-        draw(g, icon, w / 2, h * 0.38f, h * 0.18f);
+        if (emoji != null) {
+            paint.setTextSize(h * 0.34f);
+            g.drawText(emoji, w / 2, h * 0.52f, paint);
+        } else draw(g, icon, w / 2, h * 0.38f, h * 0.18f);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0xFFFFFFFF);
-        paint.setTextSize(11 * dp);
+        paint.setTextSize(10.5f * dp);
         g.drawText(label, w / 2, h - 9 * dp, paint);
+        if (active) {
+            paint.setColor(0xFF2DFF8A);
+            g.drawCircle(w - 10 * dp, 10 * dp, 4.5f * dp, paint);
+        }
     }
 
     private void line(Canvas g, float x1, float y1, float x2, float y2) {
