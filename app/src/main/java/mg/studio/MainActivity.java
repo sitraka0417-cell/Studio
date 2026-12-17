@@ -72,9 +72,14 @@ public class MainActivity extends Activity implements Timeline.Listener {
             clock.setTextColor(engine.isRecording() ? 0xFFFF4D6D : 0xFFFFFFFF);
             total.setText(time(project.length()));
             meter.set(engine.isRecording() ? engine.inLevel() : engine.level());
+            timeline.livePeaks = engine.isRecording() ? engine.peaks() : null;
+            timeline.livePeakCount = engine.peakCount();
+            timeline.liveOffset = engine.countInFrames();
             Project.Clip c = timeline.selected;
             int t = timeline.selectedTrack;
-            info.setText(rendering ? "⏳ Eo am-panodinana ny effet (noise réduction / auto-tune)…"
+            info.setText(engine.isRecording() && engine.peakCount() > 200 && engine.recMax() < 0.003f
+                    ? "⚠ Tsy re ny feo avy amin'ny micro! Jereo ny micro voafidy (Réglages > Audio)"
+                    : rendering ? "⏳ Eo am-panodinana ny effet (noise réduction / auto-tune)…"
                     : c != null ? "🎵 " + c.name + "  •  " + time(c.length())
                     : t >= 0 && t < project.tracks.size() ? "🎚 " + project.tracks.get(t).name
                     : "Tsindrio: misafidy • Tazomy: mitarika clip");

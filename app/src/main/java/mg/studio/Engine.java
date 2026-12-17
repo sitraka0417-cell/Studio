@@ -25,6 +25,10 @@ public final class Engine {
     private volatile int position;
     private volatile float level, inLevel;
     private volatile boolean monitoring;
+    private volatile float[] peaks = new float[4096];
+    private volatile int peakN, recCountIn;
+    private volatile float recMax;
+    private int accN, accPk;
     private Thread player, recorder;
     private File recFile;
     private int recStart, recSkip;
@@ -134,6 +138,12 @@ public final class Engine {
         }
         ringR = ringW;
         clickLeft = 0;
+        peaks = new float[4096];
+        peakN = 0;
+        recMax = 0;
+        accN = 0;
+        accPk = 0;
+        recCountIn = countIn;
         running = true;
         if (rec != null) {
             final AudioRecord r = rec;
@@ -153,6 +163,12 @@ public final class Engine {
                         for (int i = 0; i < n; i++) {
                             int v = Math.max(-32768, Math.min(32767, Math.round(in[i] * gain)));
                             pk = Math.max(pk, Math.abs(v));
+                            accPk = Math.max(accPk, Math.abs(v));
+                            if (++accN == 441) {
+                                addPeak(accPk / 32768f);
+                                accN = 0;
+                                accPk = 0;
+                            }
                             out[i * 4] = out[i * 4 + 2] = (byte) v;
                             out[i * 4 + 1] = out[i * 4 + 3] = (byte) (v >> 8);
                             if (mon) ring[(int) ((w + i) & MASK)] = (short) v;
@@ -249,6 +265,24 @@ public final class Engine {
         }
         ringR = r + m;
     }
+
+    private void addPeak(float v) {
+        int n = peakN;
+        float[] p = peaks;
+        if (n == p.length) {
+            p = Arrays.copyOf(p, n * 2);
+            peaks = p;
+        }
+        p[n] = v;
+        peakN = n + 1;
+        if (v > recMax) recMax = v;
+    }
+
+    /** Haavon'ny feo isaky ny 10 ms (ho an'ny graph mivantana). */
+    public float[] peaks() { return peaks; }
+    public int peakCount() { return peakN; }
+    public int countInFrames() { return recCountIn; }
+    public float recMax() { return recMax; }
 
     /** Mampiato; raha nandraikitra dia mamerina ilay clip vaovao. */
     public Project.Clip stop() {

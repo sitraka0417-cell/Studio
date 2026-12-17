@@ -30,6 +30,8 @@ public final class Timeline extends View {
     public int selectedTrack = -1;
     public int playhead;
     public int recordFrom = -1, recordTrack = -1;
+    public float[] livePeaks;
+    public int livePeakCount, liveOffset;
     private float pxPerSec = 40;
     private int scroll;
     private float scrollY;
@@ -157,6 +159,19 @@ public final class Timeline extends View {
             paint.setColor(0x99FF2D55);
             rect.set(x(recordFrom), y(t) + 3 * dp, x(Math.max(playhead, recordFrom)), y(t) + row() - 3 * dp);
             g.drawRoundRect(rect, 8 * dp, 8 * dp, paint);
+            if (livePeaks != null) {
+                paint.setColor(0xFFFFFFFF);
+                float mid = y(t) + row() * 0.5f;
+                float x0 = Math.max(left(), x(recordFrom)), x1 = Math.min(getWidth(), x(Math.max(playhead, recordFrom)));
+                for (float px = x0; px < x1; px += 2) {
+                    long j = (long) frames(px - x(recordFrom)) + liveOffset;
+                    int i0 = (int) (j / 441), i1 = i0 + Math.max(1, frames(2) / 441);
+                    float pk = 0;
+                    for (int i = Math.max(0, i0); i < i1 && i < livePeakCount && i < livePeaks.length; i++) pk = Math.max(pk, livePeaks[i]);
+                    float amp = (float) Math.sqrt(pk) * row() * 0.42f;
+                    g.drawLine(px, mid - amp, px, mid + amp + 1, paint);
+                }
+            }
         }
         g.restore();
 
