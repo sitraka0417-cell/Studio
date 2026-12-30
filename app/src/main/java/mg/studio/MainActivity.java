@@ -66,6 +66,8 @@ public class MainActivity extends Activity implements Timeline.Listener {
     private boolean resume, lyricsVisible;
     private CheckBox directBox;
     private SurfaceView vidView;
+    private FrameLayout vidBox;
+    private LinearLayout.LayoutParams vidBoxLp;
     private MediaPlayer vp;
     private FrameLayout.LayoutParams vidLp;
     private boolean vpReady, vpSurface, vidBig, vidShow = true;
@@ -165,13 +167,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
         info.setSingleLine(true);
         info.setEllipsize(TextUtils.TruncateAt.END);
         root.addView(info);
-
-        FrameLayout stage = new FrameLayout(this);
-        timeline = new Timeline(this);
-        timeline.listener = this;
-        stage.addView(timeline, new FrameLayout.LayoutParams(-1, -1));
         vidView = new SurfaceView(this);
-        vidView.setVisibility(View.GONE);
         vidView.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder h) {
                 vpSurface = true;
@@ -184,9 +180,18 @@ public class MainActivity extends Activity implements Timeline.Listener {
             }
         });
         vidView.setOnClickListener(v -> { vidBig = !vidBig; sizeVideo(); });
-        vidLp = new FrameLayout.LayoutParams(px(150), px(84), Gravity.TOP | Gravity.RIGHT);
-        vidLp.setMargins(0, px(6), px(6), 0);
-        stage.addView(vidView, vidLp);
+        vidLp = new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER);
+        vidBox = new FrameLayout(this);
+        vidBox.setBackgroundColor(0xFF000000);
+        vidBox.addView(vidView, vidLp);
+        vidBoxLp = new LinearLayout.LayoutParams(-1, px(190));
+        root.addView(vidBox, vidBoxLp);
+        showVideo(false);
+
+        FrameLayout stage = new FrameLayout(this);
+        timeline = new Timeline(this);
+        timeline.listener = this;
+        stage.addView(timeline, new FrameLayout.LayoutParams(-1, -1));
         prompter = new Teleprompter(this);
         prompter.setVisibility(View.GONE);
         stage.addView(prompter, new FrameLayout.LayoutParams(-1, px(190), Gravity.TOP));
@@ -1708,15 +1713,15 @@ public class MainActivity extends Activity implements Timeline.Listener {
         vidEng = -1;
         vidTarget = -1;
         if (name == null) {
-            vidView.setVisibility(View.GONE);
+            showVideo(false);
             return;
         }
         File f = new File(project.dir, name);
         if (!f.exists()) {
-            vidView.setVisibility(View.GONE);
+            showVideo(false);
             return;
         }
-        vidView.setVisibility(View.VISIBLE);
+        showVideo(true);
         try {
             MediaPlayer m = new MediaPlayer();
             vp = m;
@@ -1741,20 +1746,33 @@ public class MainActivity extends Activity implements Timeline.Listener {
             m.prepareAsync();
         } catch (Exception e) {
             releaseVideo();
-            vidView.setVisibility(View.GONE);
+            showVideo(false);
             toast("Tsy azo vakiana ny video");
         }
     }
 
+    private void showVideo(boolean on) {
+        int v = on ? View.VISIBLE : View.GONE;
+        if (vidBox != null) vidBox.setVisibility(v);
+        if (vidView != null) vidView.setVisibility(v);
+        if (on) sizeVideo();
+    }
+
+    /** Ny video dia manana faritra manokana eo ambony, feno ny sakany; ny piste eo ambaniny. */
     private void sizeVideo() {
+        if (vidBox == null) return;
+        int bw = getResources().getDisplayMetrics().widthPixels;
+        int bh = px(vidBig ? 300 : 190);
         int w, h;
-        if (vidAspect >= 1f) {
-            w = px(vidBig ? 300 : 150);
-            h = Math.round(w / vidAspect);
+        if (vidAspect >= bw / (float) bh) {
+            w = bw;
+            h = Math.round(bw / vidAspect);
         } else {
-            h = px(vidBig ? 300 : 170);
-            w = Math.round(h * vidAspect);
+            h = bh;
+            w = Math.round(bh * vidAspect);
         }
+        vidBoxLp.height = bh;
+        vidBox.setLayoutParams(vidBoxLp);
         vidLp.width = w;
         vidLp.height = h;
         vidView.setLayoutParams(vidLp);
