@@ -37,6 +37,7 @@ public final class Engine {
     private final short[] ring = new short[MASK + 1];
     private volatile long ringW, ringR;
     private int clickLeft;
+    private volatile boolean direct, monOk;
     private double clickPhase, clickHz;
 
     public Engine(Context c, Project p) {
@@ -47,6 +48,13 @@ public final class Engine {
     public boolean isRunning() { return running; }
     public boolean isRecording() { return recFile != null; }
     public boolean monitoring() { return monitoring; }
+    public boolean directMonitor() { return direct; }
+
+    /** Ataovy mihatra avy hatrany ny on/off sy ny volume an'ny retour (rehefa mandray feo). */
+    public void applyMonitor() {
+        monitoring = monOk && Settings.monitor;
+        if (direct) Retour.set(Settings.monitor, Settings.monitorPct / 100f);
+    }
     public int position() { return position; }
     public float level() { return level; }
     public float inLevel() { return inLevel; }
@@ -110,8 +118,10 @@ public final class Engine {
         final boolean click = Settings.metronome;
         final double beat = 60.0 / Math.max(30, Math.min(300, project.bpm)) * Dsp.SR;
         final int countIn = record && useCountIn ? (int) (Settings.countIn * 4 * beat) : 0;
-        final boolean mon = record && Settings.monitor && Devices.monitorSafe(am, Settings.outputId);
-        monitoring = mon;
+        final boolean mon = record && Devices.monitorSafe(am, Settings.outputId);
+        monOk = mon;
+        direct = false;
+        monitoring = mon && Settings.monitor;
         TrackFx mf = null;
         if (mon && project.targetTrack >= 0 && project.targetTrack < project.tracks.size()) {
             Project.Track mt = project.tracks.get(project.targetTrack);
@@ -135,6 +145,13 @@ public final class Engine {
             recFile = project.newFile(".pcm");
             recStart = from;
             recSkip = countIn + Settings.latencyMs * Dsp.SR / 1000;
+        }
+        if (mon && Settings.monitorMode == 0 && Retour.available()) {
+            AudioDeviceInfo din = Devices.find(am, Settings.inputId, true);
+            AudioDeviceInfo dout = Devices.find(am, Settings.outputId, false);
+            int src = "true".equals(am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)) ? 9 : 6;
+            direct = Retour.start(din != null ? din.getId() : 0, dout != null ? dout.getId() : 0, src);
+            if (direct) Retour.set(Settings.monitor, Settings.monitorPct / 100f);
         }
         ringR = ringW;
         clickLeft = 0;
@@ -171,9 +188,9 @@ public final class Engine {
                             }
                             out[i * 4] = out[i * 4 + 2] = (byte) v;
                             out[i * 4 + 1] = out[i * 4 + 3] = (byte) (v >> 8);
-                            if (mon) ring[(int) ((w + i) & MASK)] = (short) v;
+                            if (mon && !direct && Settings.monitor) ring[(int) ((w + i) & MASK)] = (short) v;
                         }
-                        if (mon) ringW = w + n;
+                        if (mon && !direct && Settings.monitor) ringW = w + n;
                         inLevel = Math.max(pk / 32768f, inLevel * 0.85f);
                         os.write(out, 0, n * 4);
                     }
@@ -204,7 +221,7 @@ public final class Engine {
                 }
                 long g = t < 0 ? from + t : tpos;
                 if (click) clicks(buf, n, g, beat);
-                if (mon) addMonitor(buf, n, monFx, fxBuf);
+                if (mon && !direct && Settings.monitor) addMonitor(buf, n, monFx, fxBuf);
                 int pk = 0;
                 for (int i = 0; i < n * 2; i++) pk = Math.max(pk, Math.abs((int) buf[i]));
                 level = Math.max(pk / 32768f, level * 0.85f);
@@ -294,6 +311,9 @@ public final class Engine {
         }
         player = recorder = null;
         monitoring = false;
+        Retour.stop();
+        direct = false;
+        monOk = false;
         Project.Clip clip = null;
         if (recFile != null) {
             if (recFile.length() > 4L * Dsp.SR / 2) {

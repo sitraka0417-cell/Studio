@@ -11,6 +11,7 @@ public final class Mixer {
     private final Project.Track[] tracks;
     private final String[] src;
     private final TrackFx[] fx;
+    private final Project.Pt[][] env;
     private final float master;
     private final boolean solo;
     private final int only, skip;
@@ -48,6 +49,8 @@ public final class Mixer {
                 src[i] = p.renderedOr(clips[i].file, k);
             }
         }
+        env = new Project.Pt[tracks.length][];
+        for (int i = 0; i < tracks.length; i++) env[i] = tracks[i].env.toArray(new Project.Pt[0]);
         fx = new TrackFx[tracks.length];
         for (int i = 0; i < tracks.length; i++) {
             TrackFx f = new TrackFx(tracks[i].fx);
@@ -105,9 +108,24 @@ public final class Mixer {
             }
             if (f != null) f.process(acc, n);
             float l = t.volume * Math.min(1f, 1f - t.pan), r = t.volume * Math.min(1f, 1f + t.pan);
-            for (int i = 0; i < len; i += 2) {
-                sum[i] += acc[i] * l;
-                sum[i + 1] += acc[i + 1] * r;
+            Project.Pt[] e = env[ti];
+            if (e.length == 0) {
+                for (int i = 0; i < len; i += 2) {
+                    sum[i] += acc[i] * l;
+                    sum[i + 1] += acc[i + 1] * r;
+                }
+            } else {
+                int j = 0;
+                for (int i = 0; i < n; i++) {
+                    int fr = pos + i;
+                    while (j + 1 < e.length && e[j + 1].t <= fr) j++;
+                    float eg;
+                    if (fr <= e[0].t) eg = e[0].g;
+                    else if (j + 1 >= e.length) eg = e[j].g;
+                    else eg = e[j].g + (e[j + 1].g - e[j].g) * (fr - e[j].t) / (float) Math.max(1, e[j + 1].t - e[j].t);
+                    sum[2 * i] += acc[2 * i] * l * eg;
+                    sum[2 * i + 1] += acc[2 * i + 1] * r * eg;
+                }
             }
         }
         float pk = 0;

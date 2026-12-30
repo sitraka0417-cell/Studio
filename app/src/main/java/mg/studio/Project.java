@@ -48,15 +48,28 @@ public final class Project {
         }
     }
 
+    /** Teboka amin'ny enveloppe volume (frame, gain 0..2). */
+    public static final class Pt {
+        public int t;
+        public float g = 1f;
+    }
+
     public static final class Track {
         public String name;
         public float volume = 1f, pan = 0f;
-        public boolean mute, solo;
+        public boolean mute, solo, voice;
         public final List<Fx> fx = new ArrayList<>();
+        public final List<Pt> env = new ArrayList<>();
 
         public Track copy() {
             Track t = new Track();
-            t.name = name; t.volume = volume; t.pan = pan; t.mute = mute; t.solo = solo;
+            t.name = name; t.volume = volume; t.pan = pan; t.mute = mute; t.solo = solo; t.voice = voice;
+            for (Pt p : env) {
+                Pt q = new Pt();
+                q.t = p.t;
+                q.g = p.g;
+                t.env.add(q);
+            }
             for (Fx f : fx) t.fx.add(f.copy());
             return t;
         }
@@ -138,7 +151,10 @@ public final class Project {
         int preset = KIND_PRESET[kind];
         if (preset >= 0)
             for (Track t : p.tracks)
-                if (t.name.startsWith("Voix")) for (Fx f : Presets.chain(preset)) t.fx.add(f);
+                if (t.name.startsWith("Voix")) {
+                    t.voice = true;
+                    for (Fx f : Presets.chain(preset)) t.fx.add(f);
+                }
         p.save();
         instance = p;
         remember(c, id);
@@ -252,6 +268,64 @@ public final class Project {
     }
 
     // ---------- Piste sy clip ----------
+
+    /** Preset par défaut ho an'ny piste Voix araka ny karazana projet. */
+    public int defaultPreset() {
+        return KIND_PRESET[Math.max(0, Math.min(KIND_PRESET.length - 1, kind))] >= 0 ? KIND_PRESET[kind] : 7;
+    }
+
+    /** Mamoron'ny rakitra PCM vaovao: clip voafidy mifangaro (tsy misy effet piste). */
+    public File mergeWrite(List<Clip> sel, int s0, int e0) throws IOException {
+        File f = newFile(".pcm");
+        final int ch = 1 << 15;
+        float[] acc = new float[ch * 2];
+        byte[] b = new byte[ch * 4];
+        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(f), 1 << 16)) {
+            for (int pos = s0; pos < e0; pos += ch) {
+                int n = Math.min(ch, e0 - pos);
+                java.util.Arrays.fill(acc, 0, n * 2, 0f);
+                for (Clip c : sel) {
+                    int a = Math.max(pos, c.start), z = Math.min(pos + n, c.end());
+                    if (a >= z) continue;
+                    short[] d = data(c.file);
+                    int cl = c.length();
+                    for (int i = a; i < z; i++) {
+                        int s = (c.from + i - c.start) * 2, o = (i - pos) * 2;
+                        if (s < 0 || s + 1 >= d.length) continue;
+                        float g = c.gain;
+                        int rel = i - c.start, rem = cl - rel;
+                        if (c.fadeIn > 0 && rel < c.fadeIn) g *= rel / (float) c.fadeIn;
+                        if (c.fadeOut > 0 && rem < c.fadeOut) g *= rem / (float) c.fadeOut;
+                        acc[o] += d[s] * g;
+                        acc[o + 1] += d[s + 1] * g;
+                    }
+                }
+                for (int i = 0; i < n * 2; i++) {
+                    int v = Math.round(Math.max(-32768f, Math.min(32767f, acc[i])));
+                    b[i * 2] = (byte) v;
+                    b[i * 2 + 1] = (byte) (v >> 8);
+                }
+                out.write(b, 0, n * 4);
+            }
+        }
+        return f;
+    }
+
+    /** Manolo ireo clip ireo amin'ny clip tokana (aorian'ny mergeWrite). */
+    public Clip mergeApply(List<Clip> sel, File f, int s0, int total) {
+        Clip m = new Clip();
+        m.file = f.getName();
+        m.name = "Fusion";
+        m.start = s0;
+        m.from = 0;
+        m.to = total;
+        m.track = sel.get(0).track;
+        int idx = clips.size();
+        for (Clip c : sel) idx = Math.min(idx, clips.indexOf(c) < 0 ? idx : clips.indexOf(c));
+        clips.removeAll(sel);
+        clips.add(Math.min(idx, clips.size()), m);
+        return m;
+    }
 
     public int addTrack(String n) {
         Track t = new Track();
@@ -449,7 +523,15 @@ public final class Project {
         for (Track k : tracks) {
             JSONObject o = new JSONObject();
             o.put("name", k.name); o.put("vol", k.volume); o.put("pan", k.pan);
-            o.put("mute", k.mute); o.put("solo", k.solo);
+            o.put("mute", k.mute); o.put("solo", k.solo); o.put("voice", k.voice);
+            JSONArray ea = new JSONArray();
+            for (Pt p : k.env) {
+                JSONArray pa = new JSONArray();
+                pa.put(p.t);
+                pa.put((double) p.g);
+                ea.put(pa);
+            }
+            o.put("env", ea);
             JSONArray fa = new JSONArray();
             for (Fx f : k.fx) {
                 JSONObject fo = new JSONObject();
@@ -500,6 +582,14 @@ public final class Project {
             k.pan = (float) o.optDouble("pan", 0);
             k.mute = o.optBoolean("mute");
             k.solo = o.optBoolean("solo");
+            JSONArray ea = o.optJSONArray("env");
+            if (ea != null) for (int j = 0; j < ea.length(); j++) {
+                JSONArray pa = ea.getJSONArray(j);
+                Pt p = new Pt();
+                p.t = pa.getInt(0);
+                p.g = (float) pa.getDouble(1);
+                k.env.add(p);
+            }
             JSONArray fa = o.optJSONArray("fx");
             if (fa != null) for (int j = 0; j < fa.length(); j++) {
                 JSONObject fo = fa.getJSONObject(j);
@@ -512,6 +602,7 @@ public final class Project {
                 f.on = fo.optBoolean("on", true);
                 k.fx.add(f);
             }
+            k.voice = o.has("voice") ? o.optBoolean("voice") : (k.name.startsWith("Voix") || !k.fx.isEmpty());
             tracks.add(k);
         }
         for (int i = 0; i < a.length(); i++) {

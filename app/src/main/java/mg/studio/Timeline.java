@@ -22,12 +22,15 @@ public final class Timeline extends View {
         void picked(boolean clip);
     }
 
-    private static final int NONE = 0, PAN = 1, SCRUB = 2, MOVE = 3, LEFT = 4, RIGHT = 5, ZOOM = 6;
+    private static final int NONE = 0, PAN = 1, SCRUB = 2, MOVE = 3, LEFT = 4, RIGHT = 5, ZOOM = 6, ENV = 7;
 
     public Project project;
     public Listener listener;
     public Project.Clip selected;
     public int selectedTrack = -1;
+    public boolean multiMode, envMode;
+    public final java.util.LinkedHashSet<Project.Clip> multi = new java.util.LinkedHashSet<>();
+    private int envIdx = -1;
     public int playhead;
     public int recordFrom = -1, recordTrack = -1;
     public float[] livePeaks;
@@ -52,6 +55,21 @@ public final class Timeline extends View {
             listener.picked(true);
             mode = MOVE;
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            invalidate();
+        }
+    };
+
+    private final Runnable envLong = new Runnable() {
+        @Override
+        public void run() {
+            Project.Track t = envTrack();
+            if (mode != ENV || moved || t == null || envIdx < 0 || envIdx >= t.env.size()) return;
+            listener.beforeChange();
+            t.env.remove(envIdx);
+            envIdx = -1;
+            mode = NONE;
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            listener.changed();
             invalidate();
         }
     };
@@ -106,6 +124,7 @@ public final class Timeline extends View {
     /** Aorian'ny undo na famafana. */
     public void validate() {
         if (selected != null && !project.clips.contains(selected)) selected = null;
+        multi.retainAll(project.clips);
         if (selectedTrack >= project.tracks.size()) selectedTrack = project.tracks.size() - 1;
         invalidate();
     }
@@ -173,6 +192,7 @@ public final class Timeline extends View {
                 }
             }
         }
+        drawEnv(g);
         g.restore();
 
         g.save();
@@ -188,8 +208,9 @@ public final class Timeline extends View {
             g.drawLine(0, top + row(), w, top + row(), paint);
             paint.setColor(solo && !t.solo || t.mute ? 0xFF6B7392 : 0xFFFFFFFF);
             paint.setTextSize(11 * dp);
-            int n = paint.breakText(t.name, true, left() - 12 * dp, null);
+            int n = paint.breakText(t.name, true, left() - 32 * dp, null);
             g.drawText(t.name.substring(0, n), 6 * dp, top + 20 * dp, paint);
+            g.drawText(t.voice ? "🎤" : "🎵", left() - 26 * dp, top + 20 * dp, paint);
             paint.setTextSize(10 * dp);
             paint.setColor(0xFF8C9AC4);
             g.drawText(Math.round(t.volume * 100) + "%  ⋮", 6 * dp, top + 36 * dp, paint);
@@ -227,12 +248,90 @@ public final class Timeline extends View {
         }
     }
 
+    private Project.Track envTrack() {
+        return selectedTrack >= 0 && selectedTrack < project.tracks.size() ? project.tracks.get(selectedTrack) : null;
+    }
+
+    private float envY(int ti, float g) {
+        float top = y(ti) + 8 * dp, hh = row() - 16 * dp;
+        return top + hh * (1f - Math.max(0f, Math.min(2f, g)) / 2f);
+    }
+
+    private float envG(int ti, float py) {
+        float top = y(ti) + 8 * dp, hh = row() - 16 * dp;
+        float g = Math.max(0f, Math.min(2f, (1f - (py - top) / hh) * 2f));
+        g = Math.round(g * 100f) / 100f;
+        return Math.abs(g - 1f) < 0.04f ? 1f : g;
+    }
+
+    private int envHit(float px, float py) {
+        Project.Track t = envTrack();
+        if (t == null) return -1;
+        int best = -1;
+        float bd = 26 * dp;
+        for (int i = 0; i < t.env.size(); i++) {
+            Project.Pt p = t.env.get(i);
+            float d = (float) Math.hypot(px - x(p.t), py - envY(selectedTrack, p.g));
+            if (d < bd) { bd = d; best = i; }
+        }
+        return best;
+    }
+
+    private void drawEnv(Canvas g) {
+        Project.Track t = envTrack();
+        if (!envMode || t == null) return;
+        int ti = selectedTrack;
+        float top = y(ti);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0x22FFD54F);
+        g.drawRect(left(), top, getWidth(), top + row(), paint);
+        float y1 = envY(ti, 1f);
+        paint.setColor(0x66FFFFFF);
+        paint.setStrokeWidth(dp);
+        g.drawLine(left(), y1, getWidth(), y1, paint);
+        paint.setColor(0xFFFFD54F);
+        paint.setStrokeWidth(2 * dp);
+        if (t.env.isEmpty()) {
+            g.drawLine(left(), y1, getWidth(), y1, paint);
+        } else {
+            float px0 = left(), py0 = envY(ti, t.env.get(0).g);
+            for (Project.Pt p : t.env) {
+                float px1 = x(p.t), py1 = envY(ti, p.g);
+                g.drawLine(px0, py0, px1, py1, paint);
+                px0 = px1;
+                py0 = py1;
+            }
+            g.drawLine(px0, py0, getWidth(), py0, paint);
+        }
+        paint.setStrokeWidth(dp);
+        paint.setTextSize(11 * dp);
+        for (int i = 0; i < t.env.size(); i++) {
+            Project.Pt p = t.env.get(i);
+            float cx = x(p.t), cy = envY(ti, p.g);
+            boolean act = i == envIdx && mode == ENV;
+            paint.setColor(0xFFFFD54F);
+            g.drawCircle(cx, cy, (act ? 10 : 6) * dp, paint);
+            if (act) {
+                paint.setColor(0xFFFFFFFF);
+                g.drawText(Math.round(p.g * 100) + "%", cx + 12 * dp, cy - 8 * dp, paint);
+            }
+        }
+    }
+
+    private void toggleMulti(Project.Clip c) {
+        if (!multi.isEmpty() && multi.iterator().next().track != c.track) multi.clear();
+        if (!multi.remove(c)) multi.add(c);
+        selected = null;
+        selectedTrack = c.track;
+    }
+
     private void drawClip(Canvas g, Project.Clip c) {
         float top = y(c.track), a = x(c.start), b = x(c.end());
         if (b < left() || a > getWidth() || top > getHeight() || top + row() < 0) return;
-        boolean sel = c == selected;
+        boolean multiSel = multi.contains(c);
+        boolean sel = c == selected || multiSel;
         rect.set(a, top + 3 * dp, b, top + row() - 3 * dp);
-        paint.setColor(sel ? 0xFF2F6BFF : 0xFF14467E);
+        paint.setColor(multiSel ? 0xFFB86B00 : sel ? 0xFF2F6BFF : 0xFF14467E);
         g.drawRoundRect(rect, 8 * dp, 8 * dp, paint);
         short[] d = project.data(c.file);
         paint.setColor(0xFF9FD4FF);
@@ -279,8 +378,10 @@ public final class Timeline extends View {
             g.drawRoundRect(rect, 8 * dp, 8 * dp, paint);
             paint.setStyle(Paint.Style.FILL);
             paint.setStrokeWidth(dp);
-            g.drawRect(a, mid - 14 * dp, a + 6 * dp, mid + 14 * dp, paint);
-            g.drawRect(b - 6 * dp, mid - 14 * dp, b, mid + 14 * dp, paint);
+            if (!multiSel) {
+                g.drawRect(a, mid - 14 * dp, a + 6 * dp, mid + 14 * dp, paint);
+                g.drawRect(b - 6 * dp, mid - 14 * dp, b, mid + 14 * dp, paint);
+            }
         }
     }
 
@@ -317,13 +418,25 @@ public final class Timeline extends View {
                 downScrollY = scrollY;
                 moved = changedSent = false;
                 hit = clipAt(px, py);
+                envIdx = -1;
+                if (envMode && recordFrom < 0 && envTrack() != null && px >= left() && py >= y(selectedTrack)
+                        && py < y(selectedTrack) + row() && Math.abs(px - x(playhead)) >= 14 * dp) {
+                    int hi = envHit(px, py);
+                    if (hi >= 0) {
+                        envIdx = hi;
+                        mode = ENV;
+                        postDelayed(envLong, 650);
+                        invalidate();
+                        return true;
+                    }
+                }
                 mode = PAN;
                 boolean recording = recordFrom >= 0;
-                if (!recording && selected != null && hit == selected && Math.abs(px - x(selected.start)) < 18 * dp) mode = LEFT;
-                else if (!recording && selected != null && hit == selected && Math.abs(px - x(selected.end())) < 18 * dp) mode = RIGHT;
+                boolean editing = !recording && !envMode && !multiMode;
+                if (editing && selected != null && hit == selected && Math.abs(px - x(selected.start)) < 18 * dp) mode = LEFT;
+                else if (editing && selected != null && hit == selected && Math.abs(px - x(selected.end())) < 18 * dp) mode = RIGHT;
                 else if (!recording && px >= left() && (py < ruler() || Math.abs(px - x(playhead)) < 14 * dp)) mode = SCRUB;
-                else if (!recording && hit != null && hit == selected) mode = MOVE;
-                else if (!recording && hit != null) postDelayed(longPress, 350);
+                else if (editing && hit != null) postDelayed(longPress, 450);
                 if (mode == SCRUB) {
                     listener.scrubStart();
                     playhead = Math.max(0, scroll + frames(px - left()));
@@ -343,6 +456,20 @@ public final class Timeline extends View {
                 if (!moved && Math.hypot(px - downX, py - downY) < 8 * dp) return true;
                 moved = true;
                 int delta = frames(px - downX);
+                if (mode == ENV) {
+                    removeCallbacks(envLong);
+                    Project.Track et = envTrack();
+                    if (et == null || envIdx < 0 || envIdx >= et.env.size()) return true;
+                    change();
+                    Project.Pt p = et.env.get(envIdx);
+                    int fr = Math.max(0, scroll + frames(px - left()));
+                    int lo = envIdx > 0 ? et.env.get(envIdx - 1).t + 1 : 0;
+                    int hi2 = envIdx < et.env.size() - 1 ? et.env.get(envIdx + 1).t - 1 : Integer.MAX_VALUE;
+                    p.t = Math.max(lo, Math.min(hi2, fr));
+                    p.g = envG(selectedTrack, py);
+                    invalidate();
+                    return true;
+                }
                 if (mode == PAN) {
                     removeCallbacks(longPress);
                     scroll = Math.max(0, downScroll - delta);
@@ -379,11 +506,13 @@ public final class Timeline extends View {
                 return true;
             case MotionEvent.ACTION_UP:
                 removeCallbacks(longPress);
-                if (!moved && mode != SCRUB && mode != ZOOM) tap(px, py);
+                removeCallbacks(envLong);
+                if (!moved && mode != SCRUB && mode != ZOOM && mode != ENV) tap(px, py);
                 finish();
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 removeCallbacks(longPress);
+                removeCallbacks(envLong);
                 finish();
                 return true;
             default:
@@ -405,6 +534,20 @@ public final class Timeline extends View {
     private void tap(float px, float py) {
         if (py < ruler() || recordFrom >= 0) return;
         int t = (int) ((py - ruler() + scrollY) / row());
+        if (envMode && envTrack() != null && px >= left() && py >= y(selectedTrack) && py < y(selectedTrack) + row()) {
+            Project.Track et = envTrack();
+            listener.beforeChange();
+            int fr = Math.max(0, scroll + frames(px - left()));
+            int at = 0;
+            while (at < et.env.size() && et.env.get(at).t < fr) at++;
+            Project.Pt np = new Project.Pt();
+            np.t = fr;
+            np.g = envG(selectedTrack, py);
+            et.env.add(at, np);
+            listener.changed();
+            invalidate();
+            return;
+        }
         float addTop = y(project.tracks.size());
         if (py >= addTop && py < addTop + 56 * dp) {
             listener.addTrack();
@@ -414,6 +557,9 @@ public final class Timeline extends View {
                 selected = null;
                 listener.trackMenu(t);
             }
+        } else if (hit != null && multiMode) {
+            toggleMulti(hit);
+            listener.picked(true);
         } else if (hit != null) {
             select(hit);
             listener.picked(true);

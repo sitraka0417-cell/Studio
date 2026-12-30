@@ -13,15 +13,20 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -44,7 +49,7 @@ import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity implements Timeline.Listener {
-    private static final int PICK = 1;
+    private static final int PICK = 1, PICKV = 2;
     private static final String[] TABS = {"✂ Clip", "🎚 Piste", "📁 Projet", "⚙ Réglages"};
     private static final String[] NOTES = {"Do", "Do#", "Ré", "Ré#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"};
     private Project project;
@@ -59,6 +64,15 @@ public class MainActivity extends Activity implements Timeline.Listener {
     private LinearLayout toolRow, tabRow;
     private int tab = 0, pickTrack = -1;
     private boolean resume, lyricsVisible;
+    private CheckBox directBox;
+    private SurfaceView vidView;
+    private MediaPlayer vp;
+    private FrameLayout.LayoutParams vidLp;
+    private boolean vpReady, vpSurface, vidBig, vidShow = true;
+    private String vpLoaded = "";
+    private float vidAspect = 16f / 9f;
+    private int vidEng = -1, vidTarget = -1;
+    private long vidSeekAt;
     private volatile boolean rendering;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -75,11 +89,15 @@ public class MainActivity extends Activity implements Timeline.Listener {
             timeline.livePeaks = engine.isRecording() ? engine.peaks() : null;
             timeline.livePeakCount = engine.peakCount();
             timeline.liveOffset = engine.countInFrames();
+            if (engine.isRecording()) engine.applyMonitor();
+            syncVideo();
             Project.Clip c = timeline.selected;
             int t = timeline.selectedTrack;
             info.setText(engine.isRecording() && engine.peakCount() > 200 && engine.recMax() < 0.003f
                     ? "⚠ Tsy re ny feo avy amin'ny micro! Jereo ny micro voafidy (Réglages > Audio)"
                     : rendering ? "⏳ Eo am-panodinana ny effet (noise réduction / auto-tune)…"
+                    : timeline.multiMode ? "☑ Sélection: " + timeline.multi.size() + " clip (tsindrio ny clip hanampy / hanala)"
+                    : timeline.envMode ? "📈 Enveloppe: tsindrio = point vaovao • tarihina = mamindra • tazomy = mamafa"
                     : c != null ? "🎵 " + c.name + "  •  " + time(c.length())
                     : t >= 0 && t < project.tracks.size() ? "🎚 " + project.tracks.get(t).name
                     : "Tsindrio: misafidy • Tazomy: mitarika clip");
@@ -152,6 +170,23 @@ public class MainActivity extends Activity implements Timeline.Listener {
         timeline = new Timeline(this);
         timeline.listener = this;
         stage.addView(timeline, new FrameLayout.LayoutParams(-1, -1));
+        vidView = new SurfaceView(this);
+        vidView.setVisibility(View.GONE);
+        vidView.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder h) {
+                vpSurface = true;
+                try { if (vp != null) vp.setDisplay(h); } catch (Exception ignored) { }
+            }
+            @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) { }
+            @Override public void surfaceDestroyed(SurfaceHolder h) {
+                vpSurface = false;
+                try { if (vp != null) vp.setDisplay(null); } catch (Exception ignored) { }
+            }
+        });
+        vidView.setOnClickListener(v -> { vidBig = !vidBig; sizeVideo(); });
+        vidLp = new FrameLayout.LayoutParams(px(150), px(84), Gravity.TOP | Gravity.RIGHT);
+        vidLp.setMargins(0, px(6), px(6), 0);
+        stage.addView(vidView, vidLp);
         prompter = new Teleprompter(this);
         prompter.setVisibility(View.GONE);
         stage.addView(prompter, new FrameLayout.LayoutParams(-1, px(190), Gravity.TOP));
@@ -255,7 +290,10 @@ public class MainActivity extends Activity implements Timeline.Listener {
         toolRow.removeAllViews();
         Project.Track st = timeline.selectedTrack >= 0 && timeline.selectedTrack < project.tracks.size()
                 ? project.tracks.get(timeline.selectedTrack) : null;
-        if (tab == 0) {
+        if (tab == 0 && timeline.multiMode) {
+            multiTools();
+        } else if (tab == 0) {
+            tool("☑", "Sélectionner", 0xFFCC7A00, this::toggleMulti);
             toolIcon(IconButton.CUT, "Cut", 0xFF128A2E, () -> edit(c -> {
                 if (!project.split(c, timeline.playhead)) toast("Apetraho ao anatin'ilay clip ny curseur");
             }));
@@ -294,12 +332,14 @@ public class MainActivity extends Activity implements Timeline.Listener {
                     trackSlider("Volume %", 200, t -> Math.round(t.volume * 100), (t, x) -> t.volume = x / 100f));
             toolIcon(IconButton.PAN, "Pan G/D", 0xFF1E3163, () ->
                     trackSlider("Pan (100 = afovoany)", 200, t -> Math.round(t.pan * 100) + 100, (t, x) -> t.pan = (x - 100) / 100f));
+            tool(st != null && st.voice ? "🎤" : "🎵", "Karazana", 0xFF7A1FC4, () -> { stop(); if (!needTrack()) typeMenu(timeline.selectedTrack); });
             tool("🎛", "Effets", 0xFF6A1FD0, () -> { stop(); if (!needTrack()) rack(timeline.selectedTrack); });
+            tool("📈", "Enveloppe", 0xFFCC7A00, this::envMenu).setActive(timeline.envMode);
             toolIcon(IconButton.MUTE, "Mute", 0xFFB3145A, () -> track(t -> t.mute = !t.mute)).setActive(st != null && st.mute);
             toolIcon(IconButton.SOLO, "Solo", 0xFF0B7F93, () -> track(t -> t.solo = !t.solo)).setActive(st != null && st.solo);
             tool("✨", "Presets", 0xFFCC7A00, () -> { stop(); if (!needTrack()) presets(timeline.selectedTrack); });
             tool("🎙", "Record eto", 0xFFD71F35, () -> { if (!needTrack()) record(); });
-            tool("🎧", "Écoute", 0xFF1650C8, this::toggleMonitor).setActive(Settings.monitor);
+            tool("🎧", "Retour", 0xFF1650C8, this::toggleMonitor).setActive(Settings.monitor);
             tool("📁", "Upload eto", 0xFF6A1FD0, () -> { if (!needTrack()) pick(timeline.selectedTrack); });
             tool("＋", "Piste", 0xFF1650C8, this::addTrack);
             tool("✏", "Anarana", 0xFF1E3163, () -> { stop(); if (!needTrack()) rename(timeline.selectedTrack); });
@@ -307,6 +347,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
         } else if (tab == 2) {
             tool("📁", "Projets", 0xFF1650C8, this::projects);
             toolIcon(IconButton.EXPORT, "Exporter", 0xFF6A1FD0, this::export);
+            tool("🎞", "Video", 0xFF7A1FC4, this::videoMenu).setActive(project.videoFile != null);
             tool("🎤", "Lyrics", 0xFF7A1FC4, this::lyrics);
             tool("👁", "Voir lyrics", 0xFF0B7F93, this::toggleLyrics).setActive(lyricsVisible);
             tool("🔁", "Loop", 0xFF128A2E, this::loopMenu).setActive(project.loopOn);
@@ -316,7 +357,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
             tool("✏", "Anarana", 0xFF1E3163, this::renameProject);
         } else {
             tool("🎧", "Audio", 0xFF1650C8, this::audioSettings);
-            tool("👂", "Écoute", 0xFF0B7F93, this::toggleMonitor).setActive(Settings.monitor);
+            tool("👂", "Retour", 0xFF0B7F93, this::toggleMonitor).setActive(Settings.monitor);
             tool("📏", "Latence", 0xFF128A2E, this::calibrate);
             tool("🎯", "Tuner", 0xFF7A1FC4, this::tuner);
             tool("🥁", "Metronome", 0xFFCC7A00, () -> { Settings.metronome = !Settings.metronome; Settings.save(this); buildTools(); })
@@ -332,7 +373,8 @@ public class MainActivity extends Activity implements Timeline.Listener {
     private void toggleMonitor() {
         Settings.monitor = !Settings.monitor;
         Settings.save(this);
-        toast(Settings.monitor ? "Écoute: mandeha. Re ao amin'ny casque ny feonao (misy retard kely)." : "Écoute: tsy mandeha. Tsy re ao amin'ny casque ny feonao.");
+        engine.applyMonitor();
+        toast(Settings.monitor ? "Retour: mandeha. Re ao amin'ny casque ny feonao." : "Retour: tsy mandeha. Tsy re ao amin'ny casque ny feonao.");
         buildTools();
     }
 
@@ -343,6 +385,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
         prompter.setSpeed(project.lyricsSpeed);
         prompter.setVisibility(lyricsVisible && !project.lyrics.isEmpty() ? View.VISIBLE : View.GONE);
         timeline.selected = null;
+        timeline.multi.clear();
         timeline.selectedTrack = -1;
         for (int i = 0; i < project.tracks.size(); i++)
             if (project.tracks.get(i).name.startsWith("Voix")) { timeline.selectedTrack = i; break; }
@@ -361,6 +404,8 @@ public class MainActivity extends Activity implements Timeline.Listener {
         stop();
         project.save();
         handler.removeCallbacks(tick);
+        releaseVideo();
+        vpLoaded = "";
         super.onPause();
     }
 
@@ -397,8 +442,6 @@ public class MainActivity extends Activity implements Timeline.Listener {
         stop();
         int target = timeline.selectedTrack;
         if (target >= project.tracks.size()) target = -1;
-        for (Project.Clip c : project.clips)
-            if (c.track == target && c.end() > timeline.playhead) { target = -1; break; }
         project.push();
         project.targetTrack = target;
         try {
@@ -411,6 +454,9 @@ public class MainActivity extends Activity implements Timeline.Listener {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             if (Settings.monitor && !engine.monitoring())
                 toast("Tsy mandre ny feonao: ampidiro ny casque (na safidio ny casque ao amin'ny Réglages > Audio)");
+            else if (Settings.monitor && engine.directMonitor())
+                toast(Retour.lastLowLatency ? "⚡ Retour direct mandeha (≈ " + Retour.lastLatencyMs + " ms)"
+                        : "⚡ Retour direct mandeha (mode mahazatra: mety misy retard kely)");
         } catch (Exception e) {
             timeline.recordFrom = -1;
             toast(e.getMessage());
@@ -451,7 +497,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
     }
 
     @Override public void picked(boolean clip) {
-        if (tab <= 1) setTab(clip ? 0 : 1);
+        if (tab <= 1) setTab(timeline.multiMode ? 0 : clip ? 0 : 1);
     }
 
     // ---------- Menu ----------
@@ -528,10 +574,20 @@ public class MainActivity extends Activity implements Timeline.Listener {
         stop();
         new Opts()
                 .add("🎙 Record (piste vaovao)", () -> { timeline.selectedTrack = -1; record(); })
-                .add("📁 Upload audio / video", () -> pick(-1))
-                .add("➕ Piste foana", () -> {
+                .add("📁 Upload audio (na feon'ny video)", () -> pick(-1))
+                .add("🎞 Upload video (hanaraka rehefa mandray feo)", this::pickVideo)
+                .add("🎵 Piste Musique foana (tsy misy effet)", () -> {
                     project.push();
                     timeline.selectedTrack = project.addTrack("Piste " + (project.tracks.size() + 1));
+                    changed();
+                })
+                .add("🎤 Piste Voix (effet par défaut ny projet)", () -> {
+                    project.push();
+                    int vi = project.addTrack("Voix " + (project.tracks.size() + 1));
+                    Project.Track nt = project.tracks.get(vi);
+                    nt.voice = true;
+                    for (Fx f : Presets.chain(project.defaultPreset())) nt.fx.add(f);
+                    timeline.selectedTrack = vi;
                     changed();
                 })
                 .add("✨ Piste misy preset (Hira, Rap, Poème...)", () -> {
@@ -548,6 +604,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
         stop();
         Project.Track t = project.tracks.get(index);
         new Opts()
+                .add((t.voice ? "🎤 Karazana: Voix" : "🎵 Karazana: Musique") + " (ovaina)", () -> typeMenu(index))
                 .add("🎛 Effets ny piste", () -> rack(index))
                 .add("✨ Presets", () -> presets(index))
                 .add("🎙 Record eto", this::record)
@@ -559,6 +616,182 @@ public class MainActivity extends Activity implements Timeline.Listener {
                 .add("✏ Ovay anarana", () -> rename(index))
                 .add("🗑 Fafao ilay piste", () -> deleteTrack(index))
                 .show(t.name);
+    }
+
+    private void typeMenu(int ti) {
+        stop();
+        if (ti < 0 || ti >= project.tracks.size()) return;
+        final Project.Track t = project.tracks.get(ti);
+        String def = Presets.NAMES[project.defaultPreset()];
+        new Opts()
+                .add((t.voice ? "" : "✓ ") + "🎵 Musique (tsy misy effet)", () -> setType(ti, false))
+                .add((t.voice ? "✓ " : "") + "🎤 Voix (effet par défaut: " + def + ")", () -> setType(ti, true))
+                .show("Karazan'ny piste: " + t.name);
+    }
+
+    private void setType(int ti, boolean voice) {
+        final Project.Track t = project.tracks.get(ti);
+        Runnable go = () -> {
+            project.push();
+            t.voice = voice;
+            t.fx.clear();
+            if (voice) for (Fx f : Presets.chain(project.defaultPreset())) t.fx.add(f);
+            changed();
+            toast(voice ? "🎤 Voix: napetraka ny effet par défaut (azo ovaina ao amin'ny 🎛 Effets)" : "🎵 Musique: nesorina ny effet");
+        };
+        if (!t.fx.isEmpty()) {
+            new AlertDialog.Builder(this).setMessage("Hosoloina ny effet misy ao amin'ity piste ity. Tohizana?")
+                    .setPositiveButton("Eny", (d, w) -> go.run())
+                    .setNegativeButton("Tsia", null).show();
+        } else {
+            go.run();
+        }
+    }
+
+    private void envMenu() {
+        stop();
+        Opts o = new Opts();
+        o.add(timeline.envMode ? "⏹ Atsaharo ny mode enveloppe" : "📈 Alefaso ny mode enveloppe (volume miovaova)", () -> {
+            if (!timeline.envMode && needTrack()) return;
+            timeline.envMode = !timeline.envMode;
+            if (timeline.envMode) {
+                timeline.multiMode = false;
+                timeline.multi.clear();
+                toast("📈 Tsindrio ny piste hanampy point; tarihina ny point; tazomy ny point hamafa azy");
+            }
+            timeline.invalidate();
+            buildTools();
+        });
+        if (timeline.selectedTrack >= 0 && timeline.selectedTrack < project.tracks.size()
+                && !project.tracks.get(timeline.selectedTrack).env.isEmpty()) {
+            o.add("🧹 Fafao ny point rehetra ao amin'ity piste ity", () -> track(t -> t.env.clear()));
+        }
+        o.show("📈 Enveloppe volume");
+    }
+
+    // ---------- Sélection clip maromaro ----------
+
+    private interface MultiEdit { void run(List<Project.Clip> l); }
+
+    private void toggleMulti() {
+        stop();
+        timeline.multiMode = !timeline.multiMode;
+        timeline.multi.clear();
+        if (timeline.multiMode) {
+            timeline.envMode = false;
+            if (timeline.selected != null) timeline.multi.add(timeline.selected);
+            timeline.selected = null;
+            toast("☑ Tsindrio ny clip hovidiana (ao anaty piste iray). Avy eo misafidia ny asa.");
+        }
+        timeline.invalidate();
+        buildTools();
+    }
+
+    private void multiTools() {
+        tool("☑", "Sélectionner", 0xFFCC7A00, this::toggleMulti).setActive(true);
+        tool("✅", "Tout", 0xFF1E3163, () -> {
+            int tr = !timeline.multi.isEmpty() ? timeline.multi.iterator().next().track : timeline.selectedTrack;
+            if (tr < 0) { toast("Tsindrio aloha ny clip na ny piste"); return; }
+            timeline.multi.clear();
+            for (Project.Clip c : project.clips) if (c.track == tr) timeline.multi.add(c);
+            timeline.invalidate();
+        });
+        tool("🔗", "Fusionner", 0xFF6A1FD0, this::multiMerge);
+        tool("📋", "Kopia", 0xFF1650C8, () -> multiEdit(l -> {
+            int a = Integer.MAX_VALUE, z = 0;
+            for (Project.Clip c : l) { a = Math.min(a, c.start); z = Math.max(z, c.end()); }
+            List<Project.Clip> made = new ArrayList<>();
+            for (Project.Clip c : l) {
+                Project.Clip n = c.copy();
+                n.start = c.start + (z - a);
+                project.clips.add(n);
+                made.add(n);
+            }
+            timeline.multi.clear();
+            timeline.multi.addAll(made);
+        }));
+        tool("🗑", "Fafao", 0xFFB3145A, () -> multiEdit(l -> {
+            project.clips.removeAll(l);
+            timeline.multi.clear();
+        }));
+        tool("🔊", "Gain", 0xFF0E7C66, this::multiGain);
+        tool("🌅", "Fade", 0xFF0B7F93, this::multiFade);
+        tool("📏", "Aligner", 0xFF1E3163, () -> multiEdit(l -> {
+            int pos = l.get(0).start;
+            for (Project.Clip c : l) { c.start = pos; pos = c.end(); }
+        }));
+        tool("📍", "Afindra eto", 0xFF1E3163, () -> multiEdit(l -> {
+            int d = timeline.playhead - l.get(0).start;
+            for (Project.Clip c : l) c.start = Math.max(0, c.start + d);
+        }));
+    }
+
+    private void multiEdit(MultiEdit e) {
+        stop();
+        if (timeline.multi.isEmpty()) {
+            toast("Tsindrio aloha ny clip iray na maromaro");
+            return;
+        }
+        project.push();
+        List<Project.Clip> l = new ArrayList<>(timeline.multi);
+        l.sort((a, b) -> Integer.compare(a.start, b.start));
+        e.run(l);
+        changed();
+    }
+
+    private void multiGain() {
+        stop();
+        if (timeline.multi.isEmpty()) { toast("Tsindrio aloha ny clip"); return; }
+        LinearLayout l = vbox();
+        SeekBar a = seek(l, "Gain ny clip voafidy", 0, 300, 100, " %");
+        new AlertDialog.Builder(this).setTitle("🔊 Gain (clip " + timeline.multi.size() + ")").setView(l)
+                .setPositiveButton("OK", (d, w) -> multiEdit(list -> { for (Project.Clip c : list) c.gain = val(a) / 100f; }))
+                .setNeutralButton("Normaliser", (d, w) -> multiEdit(list -> {
+                    for (Project.Clip c : list) {
+                        float pk = project.peak(c);
+                        if (pk > 0.001f) c.gain = Math.min(8f, 0.9f / pk);
+                    }
+                }))
+                .setNegativeButton("Aoka", null).show();
+    }
+
+    private void multiFade() {
+        stop();
+        if (timeline.multi.isEmpty()) { toast("Tsindrio aloha ny clip"); return; }
+        LinearLayout l = vbox();
+        SeekBar a = seek(l, "Fade in", 0, 3000, 0, " ms");
+        SeekBar b = seek(l, "Fade out", 0, 3000, 0, " ms");
+        new AlertDialog.Builder(this).setTitle("🌅 Fade (clip " + timeline.multi.size() + ")").setView(l)
+                .setPositiveButton("OK", (d, w) -> {
+                    int fi = val(a) * Dsp.SR / 1000, fo = val(b) * Dsp.SR / 1000;
+                    multiEdit(list -> { for (Project.Clip c : list) { c.fadeIn = fi; c.fadeOut = fo; } });
+                })
+                .setNegativeButton("Aoka", null).show();
+    }
+
+    private void multiMerge() {
+        stop();
+        final List<Project.Clip> l = new ArrayList<>(timeline.multi);
+        if (l.size() < 2) {
+            toast("Safidio ny clip roa farafahakeliny (ao anaty piste iray)");
+            return;
+        }
+        int a = Integer.MAX_VALUE, z = 0;
+        for (Project.Clip c : l) { a = Math.min(a, c.start); z = Math.max(z, c.end()); }
+        final int s0 = a, e0 = z;
+        final File[] out = new File[1];
+        background("Mampiray ny clip…", () -> out[0] = project.mergeWrite(l, s0, e0), null, () -> {
+            project.push();
+            Project.Clip m = project.mergeApply(l, out[0], s0, e0 - s0);
+            timeline.multi.clear();
+            timeline.multi.add(m);
+            timeline.selectedTrack = m.track;
+            project.save();
+            refresh();
+            ensureRender();
+            buildTools();
+            toast("🔗 Voafangaro ho clip iray ireo clip " + l.size());
+        });
     }
 
     private void rename(int index) {
@@ -625,6 +858,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
                 project.push();
                 Project.Track t = project.tracks.get(ti);
                 t.fx.clear();
+                t.voice = true;
                 for (Fx f : Presets.chain(k)) t.fx.add(f);
                 fxChanged();
                 rack(ti);
@@ -1141,11 +1375,16 @@ public class MainActivity extends Activity implements Timeline.Listener {
         l.addView(flat("Ovay ny sortie", v -> pickDevice(false, reopen)));
 
         CheckBox mon = new CheckBox(this);
-        mon.setText("Mandre ny feonao ao amin'ny casque rehefa mihira (écoute). Mety misy retard: ataovy tsy mandeha raha manelingelina");
+        mon.setText("Retour: mandre ny feonao ao amin'ny casque rehefa mandray feo (azo ovaina foana rehefa mandray feo)");
         mon.setTextColor(0xFFDCE4FF);
         mon.setChecked(Settings.monitor);
         l.addView(mon);
-        SeekBar monVol = seek(l, "Volume ny écoute (feonao ao amin'ny casque)", 0, 100, Settings.monitorPct, " %");
+        directBox = new CheckBox(this);
+        directBox.setText("⚡ Retour direct (haingana indrindra, tsy misy effet). Esory ny tick raha te hihaino ny feonao miaraka amin'ny effet (tara kokoa)");
+        directBox.setTextColor(0xFFDCE4FF);
+        directBox.setChecked(Settings.monitorMode == 0);
+        l.addView(directBox);
+        SeekBar monVol = seek(l, "Volume ny retour (feonao ao amin'ny casque)", 0, 100, Settings.monitorPct, " %");
         CheckBox met = new CheckBox(this);
         met.setText("Metronome");
         met.setTextColor(0xFFDCE4FF);
@@ -1174,6 +1413,7 @@ public class MainActivity extends Activity implements Timeline.Listener {
 
     private void apply(CheckBox mon, CheckBox met, SeekBar count, SeekBar bpm, SeekBar gain, SeekBar lat, SeekBar monVol) {
         Settings.monitor = mon.isChecked();
+        if (directBox != null) Settings.monitorMode = directBox.isChecked() ? 0 : 1;
         Settings.monitorPct = val(monVol);
         Settings.metronome = met.isChecked();
         Settings.countIn = val(count);
@@ -1356,6 +1596,10 @@ public class MainActivity extends Activity implements Timeline.Listener {
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
+        if (request == PICKV) {
+            if (result == RESULT_OK && data != null && data.getData() != null) importVideo(data.getData());
+            return;
+        }
         if (request != PICK || result != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         String name = "Audio";
@@ -1379,6 +1623,179 @@ public class MainActivity extends Activity implements Timeline.Listener {
         }, null, null);
     }
 
+    // ---------- Video manaraka ----------
+
+    private void pickVideo() {
+        stop();
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("video/*");
+        startActivityForResult(i, PICKV);
+    }
+
+    private void importVideo(Uri uri) {
+        final int at = timeline.playhead;
+        final File[] got = new File[1];
+        background("Mampiditra video…", () -> {
+            File f = project.newFile(".mp4");
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                 java.io.OutputStream os = new java.io.FileOutputStream(f)) {
+                if (in == null) throw new java.io.IOException("Tsy azo vakiana");
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+            }
+            MediaMetadataRetriever mr = new MediaMetadataRetriever();
+            boolean ok;
+            try {
+                mr.setDataSource(f.getPath());
+                ok = "yes".equals(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
+            } catch (RuntimeException e) {
+                ok = false;
+            } finally {
+                mr.release();
+            }
+            if (!ok) {
+                f.delete();
+                throw new IllegalStateException("Tsy video azo vakiana ity rakitra ity");
+            }
+            got[0] = f;
+        }, null, () -> {
+            project.push();
+            project.videoFile = got[0].getName();
+            project.videoStart = at;
+            project.save();
+            vidShow = true;
+            buildTools();
+            toast("🎞 Tafiditra ny video. Manomboka amin'ny " + time(at) + " izy ary manaraka ny curseur rehefa Play na Record.");
+        });
+    }
+
+    private void videoMenu() {
+        stop();
+        Opts o = new Opts().add("📁 Upload video (hanaraka ny curseur rehefa mandray feo)", this::pickVideo);
+        if (project.videoFile != null) {
+            o.add(vidShow ? "🙈 Afeno ny video" : "👁 Asehoy ny video", () -> { vidShow = !vidShow; buildTools(); });
+            o.add("📍 Atombo eo amin'ny curseur ny fanombohan'ny video", () -> {
+                project.push();
+                project.videoStart = timeline.playhead;
+                project.save();
+                toast("Manomboka amin'ny " + time(timeline.playhead) + " ny video");
+            });
+            o.add("🗑 Esory ny video", () -> {
+                project.push();
+                project.videoFile = null;
+                project.save();
+                buildTools();
+            });
+        }
+        o.show("🎞 Video");
+    }
+
+    private void releaseVideo() {
+        vpReady = false;
+        MediaPlayer m = vp;
+        vp = null;
+        if (m != null) {
+            try { m.release(); } catch (Exception ignored) { }
+        }
+    }
+
+    private void loadVideo() {
+        releaseVideo();
+        String name = vidShow ? project.videoFile : null;
+        vpLoaded = name;
+        vidEng = -1;
+        vidTarget = -1;
+        if (name == null) {
+            vidView.setVisibility(View.GONE);
+            return;
+        }
+        File f = new File(project.dir, name);
+        if (!f.exists()) {
+            vidView.setVisibility(View.GONE);
+            return;
+        }
+        vidView.setVisibility(View.VISIBLE);
+        try {
+            MediaPlayer m = new MediaPlayer();
+            vp = m;
+            m.setDataSource(f.getPath());
+            m.setVolume(0f, 0f);
+            m.setOnVideoSizeChangedListener((mp, w, h) -> {
+                if (w > 0 && h > 0) {
+                    vidAspect = w / (float) h;
+                    sizeVideo();
+                }
+            });
+            m.setOnPreparedListener(mp -> {
+                vpReady = true;
+                vidEng = -1;
+                vidTarget = -1;
+            });
+            m.setOnErrorListener((mp, what, extra) -> {
+                vpReady = false;
+                return true;
+            });
+            if (vpSurface) m.setDisplay(vidView.getHolder());
+            m.prepareAsync();
+        } catch (Exception e) {
+            releaseVideo();
+            vidView.setVisibility(View.GONE);
+            toast("Tsy azo vakiana ny video");
+        }
+    }
+
+    private void sizeVideo() {
+        int w, h;
+        if (vidAspect >= 1f) {
+            w = px(vidBig ? 300 : 150);
+            h = Math.round(w / vidAspect);
+        } else {
+            h = px(vidBig ? 300 : 170);
+            w = Math.round(h * vidAspect);
+        }
+        vidLp.width = w;
+        vidLp.height = h;
+        vidView.setLayoutParams(vidLp);
+    }
+
+    /** Mampitovy ny video amin'ny curseur / ny feo (Play, Record, scrub). */
+    private void syncVideo() {
+        String want = vidShow ? project.videoFile : null;
+        if (!java.util.Objects.equals(want, vpLoaded)) loadVideo();
+        MediaPlayer m = vp;
+        if (m == null || !vpReady) return;
+        try {
+            boolean run = engine.isRunning();
+            int pos = run ? engine.position() : timeline.playhead;
+            int ms = (int) ((pos - (long) project.videoStart) * 1000L / Dsp.SR);
+            int dur = m.getDuration();
+            boolean moving = run && pos != vidEng;
+            vidEng = pos;
+            long now = SystemClock.uptimeMillis();
+            if (moving && ms >= 0 && ms < dur) {
+                vidTarget = -1;
+                if (!m.isPlaying()) {
+                    m.seekTo(ms);
+                    m.start();
+                    vidSeekAt = now;
+                } else if (now - vidSeekAt > 700 && Math.abs(m.getCurrentPosition() - ms) > 250) {
+                    m.seekTo(ms);
+                    vidSeekAt = now;
+                }
+            } else {
+                if (m.isPlaying()) m.pause();
+                int target = Math.max(0, Math.min(ms, Math.max(0, dur - 1)));
+                if (target != vidTarget) {
+                    vidTarget = target;
+                    m.seekTo(target, MediaPlayer.SEEK_CLOSEST);
+                }
+            }
+        } catch (IllegalStateException ignored) {
+        }
+    }
+
     private void help() {
         new AlertDialog.Builder(this).setTitle("❓ Fanazavana")
                 .setMessage("• Kisaho ny tsipika manga na ny ora: mamindra ny curseur\n"
@@ -1388,6 +1805,12 @@ public class MainActivity extends Activity implements Timeline.Listener {
                         + "• Tsindrio ny anaran'ny piste: menu (effet, record, volume...)\n"
                         + "• 🎛 Effets: mihatra amin'ny feo rehetra ao amin'ny piste; azo ovaina, atsahatra na esorina\n"
                         + "• Ny fiovan'ny effet dia re rehefa Play indray\n"
+                        + "• Hamindra clip: tazomy kely (long-press) dia tarihina\n"
+                        + "• ☑ Sélectionner: misafidy clip maromaro ao anaty piste iray (Fusionner, Kopia, Gain, Fade, Aligner...)\n"
+                        + "• 🎤/🎵 Karazana piste: Voix (effet par défaut ny projet) na Musique\n"
+                        + "• 📈 Enveloppe: volume miovaova amin'ny fotoana (tsindrio = point, tarihina, tazomy = mamafa)\n"
+                        + "• 🎞 Projet > Video: upload video, manaraka ny curseur rehefa Play/Record (tsindrio ny video: lehibe/kely)\n"
+                        + "• 🎧 Retour: azo atao mandeha/tsy mandeha na dia mandray feo aza\n"
                         + "• Casque misy fil no tsara indrindra; ataovy ao amin'ny Réglages > Audio ny Casque / Appareil")
                 .setPositiveButton("OK", null).show();
     }

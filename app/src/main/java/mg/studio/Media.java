@@ -206,10 +206,11 @@ public final class Media {
         try {
             v.setDataSource(video.getPath());
             a.setDataSource(audio.getPath());
-            v.selectTrack(0);
-            a.selectTrack(0);
-            int vt = mux.addTrack(v.getTrackFormat(0));
-            int at = mux.addTrack(a.getTrackFormat(0));
+            int vi = findTrack(v, "video/"), ai = findTrack(a, "audio/");
+            v.selectTrack(vi);
+            a.selectTrack(ai);
+            int vt = mux.addTrack(v.getTrackFormat(vi));
+            int at = mux.addTrack(a.getTrackFormat(ai));
             if (rot != null) mux.setOrientationHint(Integer.parseInt(rot));
             mux.start();
             copy(v, mux, vt);
@@ -221,6 +222,14 @@ public final class Media {
             a.release();
             audio.delete();
         }
+    }
+
+    private static int findTrack(MediaExtractor e, String prefix) {
+        for (int i = 0; i < e.getTrackCount(); i++) {
+            String mime = e.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+            if (mime != null && mime.startsWith(prefix)) return i;
+        }
+        return 0;
     }
 
     private static void copy(MediaExtractor ex, MediaMuxer mux, int track) {
